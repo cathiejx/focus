@@ -1,8 +1,12 @@
 // focus! for Mac (JavaScript for Automation).
-// Every second, looks at the open tabs in every running browser and closes
-// any tab that is on YouTube Shorts or on a site in BLOCKED_SITES, then shows
-// a notification titled "focus".
+// Every second, looks at the open tabs in every running browser and:
+//  - closes any tab on YouTube Shorts or on a site in BLOCKED_SITES right away;
+//  - closes every tab of a site in TIMED_SITES once that site has been open
+//    for TIME_LIMIT_MINUTES in a row.
+// Each time it closes something it shows a notification titled "focus".
 // Normal YouTube videos (youtube.com/watch?v=...) are left alone.
+
+ObjC.import('Foundation');
 
 const BROWSERS = [
   'com.apple.Safari',
@@ -17,29 +21,54 @@ const BROWSERS = [
   'company.thebrowser.Browser', // Arc
 ];
 
-// Whole sites to close, including any of their subdomains (www., ch., etc.).
+// Whole sites to close right away, including any of their subdomains.
 const BLOCKED_SITES = [
   'instagram.com',
   'gauntle.com',
   'tetr.io',
+  'tetris.com',
   'setwithforks.com',
   'mahjongsoul.game.yo-star.com', // Mahjong Soul (global)
   'mahjongsoul.com',              // Mahjong Soul (Japanese site and server)
 ];
+
+// Sites allowed for a while. Once one has been open (in any tab, in any
+// browser) for TIME_LIMIT_MINUTES in a row, all of its tabs are closed.
+const TIMED_SITES = {
+  Substack: ['substack.com'],
+  Amazon: ['amazon.com'],
+  Discord: ['discord.com', 'discord.gg'],
+};
+const TIME_LIMIT_MINUTES = 5;
+// If a timed site is closed for less than this, the timer keeps running.
+const GRACE_SECONDS = 60;
+
+function parseUrl(url) {
+  if (!url) return null;
+  const m = String(url).match(/^https?:\/\/(?:[^\/?#@]*@)?([^\/?#:]+)(?::\d+)?(\/[^?#]*)?/i);
+  if (!m) return null;
+  return { host: m[1].toLowerCase().replace(/\.$/, ''), path: m[2] || '/' };
+}
 
 function onSite(host, site) {
   return host === site || host.endsWith('.' + site);
 }
 
 function shouldClose(url) {
-  if (!url) return false;
-  const m = String(url).match(/^https?:\/\/(?:[^\/?#@]*@)?([^\/?#:]+)(?::\d+)?(\/[^?#]*)?/i);
-  if (!m) return false;
-  const host = m[1].toLowerCase().replace(/\.$/, '');
-  const path = m[2] || '/';
-  if (BLOCKED_SITES.some((site) => onSite(host, site))) return true;
-  if (onSite(host, 'youtube.com') && /^\/shorts(\/|$)/i.test(path)) return true;
+  const u = parseUrl(url);
+  if (!u) return false;
+  if (BLOCKED_SITES.some((site) => onSite(u.host, site))) return true;
+  if (onSite(u.host, 'youtube.com') && /^\/shorts(\/|$)/i.test(u.path)) return true;
   return false;
+}
+
+function timedGroupFor(url) {
+  const u = parseUrl(url);
+  if (!u) return null;
+  for (const name in TIMED_SITES) {
+    if (TIMED_SITES[name].some((site) => onSite(u.host, site))) return name;
+  }
+  return null;
 }
 
 const me = Application.currentApplication();
@@ -69,26 +98,82 @@ function getApp(id) {
   return apps[id];
 }
 
-function checkBrowser(id) {
-  const app = getApp(id);
-  if (!app) return;
-  try {
-    if (!app.running()) return; // never launch a browser that isn't open
-    const wins = app.windows();
-    for (let i = 0; i < wins.length; i++) {
-      let urls;
-      try { urls = wins[i].tabs.url(); } catch (e) { continue; } // e.g. a settings window
-      for (let j = 0; j < urls.length; j++) {
-        if (shouldClose(urls[j])) {
-          wins[i].tabs[j].close();
-          notify();
-          return; // tab positions changed; catch any others on the next pass
+// Goes through every tab of every running browser, last to first so closing a
+// tab (or a window) doesn't shift the ones still to be checked.
+// visit(url) returns true to close that tab. Returns how many tabs it closed.
+function forEachTab(visit) {
+  let closed = 0;
+  for (const id of BROWSERS) {
+    const app = getApp(id);
+    if (!app) continue;
+    try {
+      if (!app.running()) continue; // never launch a browser that isn't open
+      const wins = app.windows();
+      for (let i = wins.length - 1; i >= 0; i--) {
+        let urls;
+        try { urls = wins[i].tabs.url(); } catch (e) { continue; } // e.g. a settings window
+        for (let j = urls.length - 1; j >= 0; j--) {
+          if (visit(urls[j])) {
+            try { wins[i].tabs[j].close(); closed++; } catch (e) {}
+          }
         }
       }
+    } catch (e) {
+      // Browser busy, quitting, or permission not granted yet. Try again next pass.
     }
-  } catch (e) {
-    // Browser busy, quitting, or permission not granted yet. Try again next pass.
   }
+  return closed;
+}
+
+// timers[name] = { since: when it was first seen open, lastSeen: last time seen open }
+function checkOnce(timers) {
+  const now = Date.now();
+  const openNow = {};
+
+  let closed = forEachTab((url) => {
+    if (shouldClose(url)) return true;
+    const group = timedGroupFor(url);
+    if (group) openNow[group] = true;
+    return false;
+  });
+
+  for (const name in TIMED_SITES) {
+    const t = timers[name];
+    if (openNow[name]) {
+      if (!t || now - t.lastSeen > GRACE_SECONDS * 1000) {
+        timers[name] = { since: now, lastSeen: now }; // start a new timer
+      } else {
+        t.lastSeen = now;
+        if (now - t.since >= TIME_LIMIT_MINUTES * 60 * 1000) {
+          closed += forEachTab((url) => timedGroupFor(url) === name);
+          delete timers[name];
+        }
+      }
+    } else if (t && now - t.lastSeen > GRACE_SECONDS * 1000) {
+      delete timers[name]; // closed long enough: forget it
+    }
+  }
+
+  if (closed > 0) notify();
+}
+
+// The timers are saved when the script restarts each hour, so a site's
+// time limit doesn't start over at that moment.
+const TIMERS_FILE = ObjC.unwrap($.NSHomeDirectory()) + '/Library/Application Support/focus!/timers.json';
+
+function loadTimers() {
+  try {
+    const text = ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(TIMERS_FILE, $.NSUTF8StringEncoding, null));
+    return text ? JSON.parse(text) : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function saveTimers(timers) {
+  try {
+    $(JSON.stringify(timers)).writeToFileAtomicallyEncodingError(TIMERS_FILE, true, $.NSUTF8StringEncoding, null);
+  } catch (e) {}
 }
 
 function run(argv) {
@@ -100,9 +185,11 @@ function run(argv) {
 
   // Exit after an hour; the launch agent restarts it straight away.
   // This keeps memory use from slowly creeping up over days.
+  const timers = loadTimers();
   const started = Date.now();
   while (Date.now() - started < 60 * 60 * 1000) {
-    for (const id of BROWSERS) checkBrowser(id);
+    checkOnce(timers);
     delay(1);
   }
+  saveTimers(timers);
 }
