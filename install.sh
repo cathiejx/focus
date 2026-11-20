@@ -1,14 +1,20 @@
 #!/bin/bash
-# Installs Shorts Closer so it runs in the background and starts at every login.
+# Installs focus! so it runs in the background and starts at every login.
 set -e
 
-LABEL="com.shortscloser.agent"
-DEST="$HOME/Library/Application Support/ShortsCloser"
+LABEL="local.focus.agent"
+DEST="$HOME/Library/Application Support/focus!"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 HERE="$(cd "$(dirname "$0")" && pwd)"
+DOMAIN="gui/$(id -u)"
+
+# Remove the earlier version, which was called Shorts Closer.
+launchctl bootout "$DOMAIN/com.shortscloser.agent" 2>/dev/null || true
+rm -f "$HOME/Library/LaunchAgents/com.shortscloser.agent.plist"
+rm -rf "$HOME/Library/Application Support/ShortsCloser"
 
 mkdir -p "$DEST" "$HOME/Library/LaunchAgents"
-cp "$HERE/shorts-closer.js" "$DEST/shorts-closer.js"
+cp "$HERE/focus.js" "$DEST/focus.js"
 
 cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -21,7 +27,7 @@ cat > "$PLIST" <<EOF
     <string>/usr/bin/osascript</string>
     <string>-l</string>
     <string>JavaScript</string>
-    <string>$DEST/shorts-closer.js</string>
+    <string>$DEST/focus.js</string>
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -30,11 +36,11 @@ cat > "$PLIST" <<EOF
 </plist>
 EOF
 
-launchctl bootout "gui/$(id -u)" "$PLIST" 2>/dev/null || true
+launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
 sleep 1
-launchctl bootstrap "gui/$(id -u)" "$PLIST"
+launchctl bootstrap "$DOMAIN" "$PLIST"
 
 echo ""
-echo "Shorts Closer is installed and running."
-echo "The first time it sees Safari or Chrome open, your Mac will ask to let"
-echo "\"osascript\" control that browser. Click OK / Allow."
+echo "focus! is installed and running."
+echo "If your Mac asks to let \"osascript\" control Safari or Chrome,"
+echo "click OK / Allow."

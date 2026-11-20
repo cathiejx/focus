@@ -1,6 +1,7 @@
-// Shorts Closer for Mac (JavaScript for Automation).
+// focus! for Mac (JavaScript for Automation).
 // Every second, looks at the open tabs in every running browser and closes
-// any tab that is on YouTube Shorts or on Instagram.
+// any tab that is on YouTube Shorts or on a site in BLOCKED_SITES, then shows
+// a notification titled "focus".
 // Normal YouTube videos (youtube.com/watch?v=...) are left alone.
 
 const BROWSERS = [
@@ -16,23 +17,45 @@ const BROWSERS = [
   'company.thebrowser.Browser', // Arc
 ];
 
+// Whole sites to close, including any of their subdomains (www., ch., etc.).
+const BLOCKED_SITES = [
+  'instagram.com',
+  'gauntle.com',
+  'tetr.io',
+  'setwithforks.com',
+  'mahjongsoul.game.yo-star.com', // Mahjong Soul (global)
+  'mahjongsoul.com',              // Mahjong Soul (Japanese site and server)
+];
+
+function onSite(host, site) {
+  return host === site || host.endsWith('.' + site);
+}
+
 function shouldClose(url) {
   if (!url) return false;
   const m = String(url).match(/^https?:\/\/(?:[^\/?#@]*@)?([^\/?#:]+)(?::\d+)?(\/[^?#]*)?/i);
   if (!m) return false;
-  const host = m[1].toLowerCase();
+  const host = m[1].toLowerCase().replace(/\.$/, '');
   const path = m[2] || '/';
-  if (/(^|\.)instagram\.com$/.test(host)) return true;
-  if (/(^|\.)youtube\.com$/.test(host) && /^\/shorts(\/|$)/i.test(path)) return true;
+  if (BLOCKED_SITES.some((site) => onSite(host, site))) return true;
+  if (onSite(host, 'youtube.com') && /^\/shorts(\/|$)/i.test(path)) return true;
   return false;
 }
 
 const me = Application.currentApplication();
 me.includeStandardAdditions = true;
 
+// Shows "focus" in bold with a blank line under it.
+// The text under the title is U+2800, a character that looks blank. It can't
+// be truly empty: macOS then shows "Script Editor" on top and the title below.
+const BLANK = '\u2800';
+function sendNotification() {
+  me.displayNotification(BLANK, { withTitle: 'focus' });
+}
+
 function notify() {
   try {
-    me.displayNotification('focus!', { withTitle: 'Shorts Closer' });
+    sendNotification();
   } catch (e) {
     // Notifications turned off; closing the tab still works.
   }
@@ -68,7 +91,13 @@ function checkBrowser(id) {
   }
 }
 
-function run() {
+function run(argv) {
+  // "osascript -l JavaScript focus.js test" sends one notification and stops.
+  if (argv && argv[0] === 'test') {
+    sendNotification();
+    return 'test notification sent';
+  }
+
   // Exit after an hour; the launch agent restarts it straight away.
   // This keeps memory use from slowly creeping up over days.
   const started = Date.now();
