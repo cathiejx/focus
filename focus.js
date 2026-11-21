@@ -2,7 +2,9 @@
 // Every second, looks at the open tabs in every running browser and:
 //  - closes any tab on YouTube Shorts or on a site in BLOCKED_SITES right away;
 //  - closes every tab of a site in TIMED_SITES once that site has been open
-//    for TIME_LIMIT_MINUTES in a row.
+//    for TIME_LIMIT_MINUTES in a row;
+//  - quits an app in TIMED_APPS once it has been open for TIME_LIMIT_MINUTES
+//    in a row.
 // Each time it closes something it shows a notification titled "focus".
 // Normal YouTube videos (youtube.com/watch?v=...) are left alone.
 
@@ -39,9 +41,17 @@ const TIMED_SITES = {
   Amazon: ['amazon.com'],
   Discord: ['discord.com', 'discord.gg'],
 };
+// Desktop apps allowed for a while. Once one has been open (running) for
+// TIME_LIMIT_MINUTES in a row, it is quit.
+const TIMED_APPS = {
+  Signal: { bundleId: 'org.whispersystems.signal-desktop', process: 'Signal' },
+  Messages: { bundleId: 'com.apple.MobileSMS', process: 'Messages' },
+};
 const TIME_LIMIT_MINUTES = 5;
-// If a timed site is closed for less than this, the timer keeps running.
+// If a timed site or app is closed for less than this, the timer keeps running.
 const GRACE_SECONDS = 60;
+// If an app is still open this long after being asked to quit, it is forced to.
+const FORCE_QUIT_SECONDS = 30;
 
 function parseUrl(url) {
   if (!url) return null;
@@ -154,7 +164,55 @@ function checkOnce(timers) {
     }
   }
 
+  for (const name in TIMED_APPS) {
+    const info = TIMED_APPS[name];
+    const t = timers[name];
+    const running = appIsRunning(info.bundleId);
+    if (t && t.quitAt) {
+      // Already asked it to quit. Once it's gone, the next opening starts fresh.
+      if (!running) {
+        delete timers[name];
+      } else if (!t.forced && now - t.quitAt > FORCE_QUIT_SECONDS * 1000) {
+        quitApp(info.process, true);
+        t.forced = true;
+      }
+    } else if (running) {
+      if (!t || now - t.lastSeen > GRACE_SECONDS * 1000) {
+        timers[name] = { since: now, lastSeen: now }; // start a new timer
+      } else {
+        t.lastSeen = now;
+        if (now - t.since >= TIME_LIMIT_MINUTES * 60 * 1000) {
+          quitApp(info.process, false);
+          t.quitAt = now;
+          closed++;
+        }
+      }
+    } else if (t && now - t.lastSeen > GRACE_SECONDS * 1000) {
+      delete timers[name]; // closed long enough: forget it
+    }
+  }
+
   if (closed > 0) notify();
+}
+
+function appIsRunning(bundleId) {
+  const app = getApp(bundleId);
+  if (!app) return false; // not installed
+  try { return app.running(); } catch (e) { return false; }
+}
+
+// Quits an app by its process name. Asks it to quit normally (like Cmd-Q),
+// or forces it if force is true.
+function quitApp(processName, force) {
+  try {
+    me.doShellScript('/usr/bin/pkill ' + (force ? '-KILL ' : '') + '-x ' + quoted(processName));
+  } catch (e) {
+    // Already gone.
+  }
+}
+
+function quoted(s) {
+  return "'" + String(s).replace(/'/g, "'\\''") + "'";
 }
 
 // The timers are saved when the script restarts each hour, so a site's
