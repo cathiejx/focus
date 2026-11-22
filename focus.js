@@ -5,7 +5,7 @@
 //    limit for one sitting, or for the day (then it stays blocked until
 //    midnight);
 //  - quits an app in BLOCKED_APPS as soon as it is opened.
-// Each time it closes something it shows a notification titled "focus".
+// It closes things quietly, without notifications.
 // Normal YouTube videos (youtube.com/watch?v=...) are left alone.
 
 ObjC.import('Foundation');
@@ -99,22 +99,6 @@ function limitedGroupFor(url) {
 
 const me = Application.currentApplication();
 me.includeStandardAdditions = true;
-
-// Shows "focus" in bold with a blank line under it.
-// The text under the title is U+2800, a character that looks blank. It can't
-// be truly empty: macOS then shows "Script Editor" on top and the title below.
-const BLANK = '\u2800';
-function sendNotification() {
-  me.displayNotification(BLANK, { withTitle: 'focus' });
-}
-
-function notify() {
-  try {
-    sendNotification();
-  } catch (e) {
-    // Notifications turned off; closing the tab still works.
-  }
-}
 
 const apps = {};
 function getApp(id) {
@@ -214,8 +198,7 @@ function checkOnce(state) {
   }
 
   closed += quitBlockedApps(now);
-
-  if (closed > 0) notify();
+  return closed;
 }
 
 // When each blocked app was last asked to quit (not saved across restarts).
@@ -293,10 +276,9 @@ function saveState(state) {
 }
 
 function run(argv) {
-  // "osascript -l JavaScript focus.js test" sends one notification and stops.
+  // "osascript -l JavaScript focus.js test" checks the script loads, then stops.
   if (argv && argv[0] === 'test') {
-    sendNotification();
-    return 'test notification sent';
+    return 'script loads ok';
   }
 
   // Exit after an hour; the launch agent restarts it straight away.

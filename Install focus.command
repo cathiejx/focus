@@ -20,9 +20,9 @@ APPDIR="$HOME/Library/Application Support/focus!"
   echo "--- app processes focus would quit (blank if none are open) ---"
   pgrep -lx Signal
   pgrep -lx Messages
-  echo "--- test notification ---"
+  echo "--- script check (no notification) ---"
   /usr/bin/osascript -l JavaScript "$APPDIR/focus.js" test
-  echo "test exit code: $?"
+  echo "check exit code: $?"
   echo "--- time used today, as saved by focus (should not be blank) ---"
   cat "$APPDIR/usage.json" 2>/dev/null || echo "(not saved yet)"
   echo
