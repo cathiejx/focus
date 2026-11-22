@@ -4,7 +4,8 @@
 //  - closes every tab of a site in TIMED_SITES once that site has been open
 //    for TIME_LIMIT_MINUTES in a row;
 //  - quits an app in TIMED_APPS once it has been open for TIME_LIMIT_MINUTES
-//    in a row.
+//    in a row;
+//  - quits an app in BLOCKED_APPS as soon as it is opened.
 // Each time it closes something it shows a notification titled "focus".
 // Normal YouTube videos (youtube.com/watch?v=...) are left alone.
 
@@ -32,20 +33,35 @@ const BLOCKED_SITES = [
   'setwithforks.com',
   'mahjongsoul.game.yo-star.com', // Mahjong Soul (global)
   'mahjongsoul.com',              // Mahjong Soul (Japanese site and server)
+  'discord.com',
+  'discord.gg',                   // Discord invite links
 ];
+
+// Desktop apps to quit as soon as they are opened.
+const BLOCKED_APPS = {
+  Signal: { bundleId: 'org.whispersystems.signal-desktop', process: 'Signal' },
+  Messages: { bundleId: 'com.apple.MobileSMS', process: 'Messages' },
+};
+
+// Sites from BLOCKED_SITES that are allowed again until a set time
+// (milliseconds since 1970). After that time they are blocked again.
+// Example: 'gauntle.com': 1795289216514,
+const PAUSED_UNTIL = {
+};
+
+function isPaused(site) {
+  return (PAUSED_UNTIL[site] || 0) > Date.now();
+}
 
 // Sites allowed for a while. Once one has been open (in any tab, in any
 // browser) for TIME_LIMIT_MINUTES in a row, all of its tabs are closed.
 const TIMED_SITES = {
   Substack: ['substack.com'],
   Amazon: ['amazon.com'],
-  Discord: ['discord.com', 'discord.gg'],
 };
 // Desktop apps allowed for a while. Once one has been open (running) for
 // TIME_LIMIT_MINUTES in a row, it is quit.
 const TIMED_APPS = {
-  Signal: { bundleId: 'org.whispersystems.signal-desktop', process: 'Signal' },
-  Messages: { bundleId: 'com.apple.MobileSMS', process: 'Messages' },
 };
 const TIME_LIMIT_MINUTES = 5;
 // If a timed site or app is closed for less than this, the timer keeps running.
@@ -67,7 +83,7 @@ function onSite(host, site) {
 function shouldClose(url) {
   const u = parseUrl(url);
   if (!u) return false;
-  if (BLOCKED_SITES.some((site) => onSite(u.host, site))) return true;
+  if (BLOCKED_SITES.some((site) => onSite(u.host, site) && !isPaused(site))) return true;
   if (onSite(u.host, 'youtube.com') && /^\/shorts(\/|$)/i.test(u.path)) return true;
   return false;
 }
@@ -192,7 +208,36 @@ function checkOnce(timers) {
     }
   }
 
+  closed += quitBlockedApps(now);
+
   if (closed > 0) notify();
+}
+
+// When each blocked app was last asked to quit (not saved across restarts).
+const quitting = {};
+
+// Quits any blocked app that is open. Asks it to quit normally first, and
+// forces it if it is still open FORCE_QUIT_SECONDS later. Returns how many
+// apps it newly asked to quit.
+function quitBlockedApps(now) {
+  let asked = 0;
+  for (const name in BLOCKED_APPS) {
+    const info = BLOCKED_APPS[name];
+    if (!appIsRunning(info.bundleId)) {
+      delete quitting[name];
+      continue;
+    }
+    const q = quitting[name];
+    if (!q) {
+      quitApp(info.process, false);
+      quitting[name] = { at: now, forced: false };
+      asked++;
+    } else if (!q.forced && now - q.at > FORCE_QUIT_SECONDS * 1000) {
+      quitApp(info.process, true);
+      q.forced = true;
+    }
+  }
+  return asked;
 }
 
 function appIsRunning(bundleId) {
