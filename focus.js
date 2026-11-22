@@ -59,10 +59,23 @@ function isPaused(site) {
 //  perDayMinutes: once used up, it is closed whenever it is opened, until
 //    midnight (local time), when every site starts the day fresh.
 const LIMITED_SITES = {
-  Substack: { sites: ['substack.com'], perSessionMinutes: 2, perDayMinutes: 10 },
-  Amazon: { sites: ['amazon.com'], perSessionMinutes: 2, perDayMinutes: 10 },
+  Substack: { sites: ['substack.com'], perSessionMinutes: 2 }, // daily: shared, below
+  Amazon: { sites: ['amazon.com'], perSessionMinutes: 2 },     // daily: shared, below
   RNGdle: { sites: ['rngdle.com'], perDayMinutes: 1 },
+  Gmail: { sites: ['mail.google.com', 'gmail.com'], perSessionMinutes: 3, perDayMinutes: 15 },
+  Outlook: {
+    sites: ['outlook.com', 'outlook.live.com', 'outlook.office.com', 'outlook.office365.com', 'outlook.cloud.microsoft'],
+    perSessionMinutes: 3,
+    perDayMinutes: 15,
+  },
 };
+
+// Sites from LIMITED_SITES that share one daily limit. Time when more than one
+// of them is open at once counts only once.
+const SHARED_DAILY_LIMITS = {
+  'Substack + Amazon': { members: ['Substack', 'Amazon'], perDayMinutes: 10 },
+};
+
 const GRACE_SECONDS = 60;
 // Most time one check can add, so time while the Mac is asleep isn't counted.
 const MAX_TICK_SECONDS = 5;
@@ -141,9 +154,19 @@ function dayKey(ms) {
   return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
 }
 
+// Where a site's daily time is counted: its own name, or the shared limit it's in.
+function dailyBucket(name) {
+  for (const shared in SHARED_DAILY_LIMITS) {
+    const limit = SHARED_DAILY_LIMITS[shared];
+    if (limit.members.indexOf(name) >= 0) return { key: shared, minutes: limit.perDayMinutes };
+  }
+  return { key: name, minutes: LIMITED_SITES[name].perDayMinutes };
+}
+
 function usedUpToday(state, name) {
-  const limits = LIMITED_SITES[name];
-  return (state.used[name] || 0) >= limits.perDayMinutes * 60 * 1000;
+  const bucket = dailyBucket(name);
+  if (!bucket.minutes) return false; // no daily limit
+  return (state.used[bucket.key] || 0) >= bucket.minutes * 60 * 1000;
 }
 
 // state = {
@@ -172,8 +195,10 @@ function checkOnce(state) {
     return false;
   });
 
+  const countedThisCheck = {};
   for (const name in LIMITED_SITES) {
     const limits = LIMITED_SITES[name];
+    const bucket = dailyBucket(name).key;
     let session = state.sessions[name];
     if (session && now - session.lastSeen > GRACE_SECONDS * 1000) {
       delete state.sessions[name]; // closed long enough: that sitting is over
@@ -185,13 +210,25 @@ function checkOnce(state) {
       session = state.sessions[name] = { used: 0, lastSeen: now };
     } else {
       session.used += tick;
-      state.used[name] = (state.used[name] || 0) + tick;
+      if (!countedThisCheck[bucket]) { // shared time counts once per check
+        state.used[bucket] = (state.used[bucket] || 0) + tick;
+        countedThisCheck[bucket] = true;
+      }
       session.lastSeen = now;
     }
 
     const sessionOver = limits.perSessionMinutes &&
       session.used >= limits.perSessionMinutes * 60 * 1000;
-    if (sessionOver || usedUpToday(state, name)) {
+    if (usedUpToday(state, name)) {
+      // Out of time for today: close every site that shares this daily limit.
+      closed += forEachTab((url) => {
+        const other = limitedGroupFor(url);
+        return other !== null && dailyBucket(other).key === bucket;
+      });
+      for (const other in LIMITED_SITES) {
+        if (dailyBucket(other).key === bucket) delete state.sessions[other];
+      }
+    } else if (sessionOver) {
       closed += forEachTab((url) => limitedGroupFor(url) === name);
       delete state.sessions[name];
     }
