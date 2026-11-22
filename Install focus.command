@@ -23,6 +23,9 @@ APPDIR="$HOME/Library/Application Support/focus!"
   echo "--- test notification ---"
   /usr/bin/osascript -l JavaScript "$APPDIR/focus.js" test
   echo "test exit code: $?"
+  echo "--- time used today, as saved by focus (should not be blank) ---"
+  cat "$APPDIR/usage.json" 2>/dev/null || echo "(not saved yet)"
+  echo
   echo "--- error log ---"
   cat "$APPDIR/error.log" 2>/dev/null
   echo "--- done ---"

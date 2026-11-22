@@ -1,10 +1,9 @@
 // focus! for Mac (JavaScript for Automation).
 // Every second, looks at the open tabs in every running browser and:
 //  - closes any tab on YouTube Shorts or on a site in BLOCKED_SITES right away;
-//  - closes every tab of a site in TIMED_SITES once that site has been open
-//    for TIME_LIMIT_MINUTES in a row;
-//  - quits an app in TIMED_APPS once it has been open for TIME_LIMIT_MINUTES
-//    in a row;
+//  - closes the tabs of a site in LIMITED_SITES when it goes over its time
+//    limit for one sitting, or for the day (then it stays blocked until
+//    midnight);
 //  - quits an app in BLOCKED_APPS as soon as it is opened.
 // Each time it closes something it shows a notification titled "focus".
 // Normal YouTube videos (youtube.com/watch?v=...) are left alone.
@@ -53,19 +52,20 @@ function isPaused(site) {
   return (PAUSED_UNTIL[site] || 0) > Date.now();
 }
 
-// Sites allowed for a while. Once one has been open (in any tab, in any
-// browser) for TIME_LIMIT_MINUTES in a row, all of its tabs are closed.
-const TIMED_SITES = {
-  Substack: ['substack.com'],
-  Amazon: ['amazon.com'],
+// Sites with time limits. Time counts only while the site is open in a tab
+// (any browser, any number of tabs).
+//  perSessionMinutes: its tabs are closed after this long in one sitting.
+//    Closing it for less than GRACE_SECONDS doesn't end the sitting.
+//  perDayMinutes: once used up, it is closed whenever it is opened, until
+//    midnight (local time), when every site starts the day fresh.
+const LIMITED_SITES = {
+  Substack: { sites: ['substack.com'], perSessionMinutes: 2, perDayMinutes: 10 },
+  Amazon: { sites: ['amazon.com'], perSessionMinutes: 2, perDayMinutes: 10 },
+  RNGdle: { sites: ['rngdle.com'], perDayMinutes: 1 },
 };
-// Desktop apps allowed for a while. Once one has been open (running) for
-// TIME_LIMIT_MINUTES in a row, it is quit.
-const TIMED_APPS = {
-};
-const TIME_LIMIT_MINUTES = 5;
-// If a timed site or app is closed for less than this, the timer keeps running.
 const GRACE_SECONDS = 60;
+// Most time one check can add, so time while the Mac is asleep isn't counted.
+const MAX_TICK_SECONDS = 5;
 // If an app is still open this long after being asked to quit, it is forced to.
 const FORCE_QUIT_SECONDS = 30;
 
@@ -88,11 +88,11 @@ function shouldClose(url) {
   return false;
 }
 
-function timedGroupFor(url) {
+function limitedGroupFor(url) {
   const u = parseUrl(url);
   if (!u) return null;
-  for (const name in TIMED_SITES) {
-    if (TIMED_SITES[name].some((site) => onSite(u.host, site))) return name;
+  for (const name in LIMITED_SITES) {
+    if (LIMITED_SITES[name].sites.some((site) => onSite(u.host, site))) return name;
   }
   return null;
 }
@@ -151,60 +151,65 @@ function forEachTab(visit) {
   return closed;
 }
 
-// timers[name] = { since: when it was first seen open, lastSeen: last time seen open }
-function checkOnce(timers) {
-  const now = Date.now();
-  const openNow = {};
+// The local date, e.g. "2026-11-22". Daily limits reset when it changes.
+function dayKey(ms) {
+  const d = new Date(ms);
+  return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+}
 
+function usedUpToday(state, name) {
+  const limits = LIMITED_SITES[name];
+  return (state.used[name] || 0) >= limits.perDayMinutes * 60 * 1000;
+}
+
+// state = {
+//   day: the date the "used" numbers are for,
+//   used: { name: milliseconds open today },
+//   sessions: { name: { used: milliseconds open this sitting, lastSeen } },
+//   lastTick: time of the previous check,
+// }
+function checkOnce(state) {
+  const now = Date.now();
+  const today = dayKey(now);
+  if (state.day !== today) {
+    state.day = today;
+    state.used = {};
+  }
+  const tick = state.lastTick ? Math.min(Math.max(now - state.lastTick, 0), MAX_TICK_SECONDS * 1000) : 0;
+  state.lastTick = now;
+
+  const openNow = {};
   let closed = forEachTab((url) => {
     if (shouldClose(url)) return true;
-    const group = timedGroupFor(url);
-    if (group) openNow[group] = true;
+    const name = limitedGroupFor(url);
+    if (!name) return false;
+    if (usedUpToday(state, name)) return true; // no time left today
+    openNow[name] = true;
     return false;
   });
 
-  for (const name in TIMED_SITES) {
-    const t = timers[name];
-    if (openNow[name]) {
-      if (!t || now - t.lastSeen > GRACE_SECONDS * 1000) {
-        timers[name] = { since: now, lastSeen: now }; // start a new timer
-      } else {
-        t.lastSeen = now;
-        if (now - t.since >= TIME_LIMIT_MINUTES * 60 * 1000) {
-          closed += forEachTab((url) => timedGroupFor(url) === name);
-          delete timers[name];
-        }
-      }
-    } else if (t && now - t.lastSeen > GRACE_SECONDS * 1000) {
-      delete timers[name]; // closed long enough: forget it
+  for (const name in LIMITED_SITES) {
+    const limits = LIMITED_SITES[name];
+    let session = state.sessions[name];
+    if (session && now - session.lastSeen > GRACE_SECONDS * 1000) {
+      delete state.sessions[name]; // closed long enough: that sitting is over
+      session = null;
     }
-  }
+    if (!openNow[name]) continue;
 
-  for (const name in TIMED_APPS) {
-    const info = TIMED_APPS[name];
-    const t = timers[name];
-    const running = appIsRunning(info.bundleId);
-    if (t && t.quitAt) {
-      // Already asked it to quit. Once it's gone, the next opening starts fresh.
-      if (!running) {
-        delete timers[name];
-      } else if (!t.forced && now - t.quitAt > FORCE_QUIT_SECONDS * 1000) {
-        quitApp(info.process, true);
-        t.forced = true;
-      }
-    } else if (running) {
-      if (!t || now - t.lastSeen > GRACE_SECONDS * 1000) {
-        timers[name] = { since: now, lastSeen: now }; // start a new timer
-      } else {
-        t.lastSeen = now;
-        if (now - t.since >= TIME_LIMIT_MINUTES * 60 * 1000) {
-          quitApp(info.process, false);
-          t.quitAt = now;
-          closed++;
-        }
-      }
-    } else if (t && now - t.lastSeen > GRACE_SECONDS * 1000) {
-      delete timers[name]; // closed long enough: forget it
+    if (!session) {
+      session = state.sessions[name] = { used: 0, lastSeen: now };
+    } else {
+      session.used += tick;
+      state.used[name] = (state.used[name] || 0) + tick;
+      session.lastSeen = now;
+    }
+
+    const sessionOver = limits.perSessionMinutes &&
+      session.used >= limits.perSessionMinutes * 60 * 1000;
+    if (sessionOver || usedUpToday(state, name)) {
+      closed += forEachTab((url) => limitedGroupFor(url) === name);
+      delete state.sessions[name];
     }
   }
 
@@ -260,22 +265,30 @@ function quoted(s) {
   return "'" + String(s).replace(/'/g, "'\\''") + "'";
 }
 
-// The timers are saved when the script restarts each hour, so a site's
-// time limit doesn't start over at that moment.
-const TIMERS_FILE = ObjC.unwrap($.NSHomeDirectory()) + '/Library/Application Support/focus!/timers.json';
+// Time used is saved every few seconds and when the script restarts each hour,
+// so restarts, reinstalls and reboots don't give back time already used.
+const USAGE_FILE = ObjC.unwrap($.NSHomeDirectory()) + '/Library/Application Support/focus!/usage.json';
+const SAVE_EVERY_SECONDS = 5;
 
-function loadTimers() {
+function loadState() {
+  let s = {};
   try {
-    const text = ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(TIMERS_FILE, $.NSUTF8StringEncoding, null));
-    return text ? JSON.parse(text) : {};
+    const text = ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(USAGE_FILE, $.NSUTF8StringEncoding, null));
+    if (text) s = JSON.parse(text) || {};
   } catch (e) {
-    return {};
+    s = {};
   }
+  return {
+    day: typeof s.day === 'string' ? s.day : '',
+    used: s.used && typeof s.used === 'object' ? s.used : {},
+    sessions: s.sessions && typeof s.sessions === 'object' ? s.sessions : {},
+    lastTick: typeof s.lastTick === 'number' ? s.lastTick : 0,
+  };
 }
 
-function saveTimers(timers) {
+function saveState(state) {
   try {
-    $(JSON.stringify(timers)).writeToFileAtomicallyEncodingError(TIMERS_FILE, true, $.NSUTF8StringEncoding, null);
+    $(JSON.stringify(state)).writeToFileAtomicallyEncodingError(USAGE_FILE, true, $.NSUTF8StringEncoding, null);
   } catch (e) {}
 }
 
@@ -288,11 +301,16 @@ function run(argv) {
 
   // Exit after an hour; the launch agent restarts it straight away.
   // This keeps memory use from slowly creeping up over days.
-  const timers = loadTimers();
+  const state = loadState();
   const started = Date.now();
+  let lastSaved = 0;
   while (Date.now() - started < 60 * 60 * 1000) {
-    checkOnce(timers);
+    checkOnce(state);
+    if (Date.now() - lastSaved >= SAVE_EVERY_SECONDS * 1000) {
+      saveState(state);
+      lastSaved = Date.now();
+    }
     delay(1);
   }
-  saveTimers(timers);
+  saveState(state);
 }
