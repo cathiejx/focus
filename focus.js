@@ -4,7 +4,9 @@
 //  - closes the tabs of a site in LIMITED_SITES when it goes over its time
 //    limit for one sitting, or for the day (then it stays blocked until
 //    midnight);
-//  - quits an app in BLOCKED_APPS as soon as it is opened.
+//  - quits an app in BLOCKED_APPS as soon as it is opened;
+//  - quits an app in LIMITED_APPS when it goes over its time limit for one
+//    sitting, or for the day (then it is quit whenever opened until midnight).
 // It closes things quietly, without notifications.
 // Normal YouTube videos (youtube.com/watch?v=...) are left alone.
 
@@ -39,7 +41,26 @@ const BLOCKED_SITES = [
 // Desktop apps to quit as soon as they are opened.
 const BLOCKED_APPS = {
   Signal: { bundleId: 'org.whispersystems.signal-desktop', process: 'Signal' },
-  Messages: { bundleId: 'com.apple.MobileSMS', process: 'Messages' },
+};
+
+// Desktop apps with time limits. Time counts while the app is open (running).
+// perSessionMinutes: quit after this long in one sitting (quitting it for less
+// than GRACE_SECONDS doesn't end the sitting). perDayMinutes: once used up,
+// quit whenever it is opened, until midnight.
+const LIMITED_APPS = {
+  Messages: { bundleId: 'com.apple.MobileSMS', process: 'Messages', perSessionMinutes: 3, perDayMinutes: 20 },
+};
+
+// Apps from BLOCKED_APPS that are allowed until a set time (milliseconds
+// since 1970). After that time they are quit again whenever they're open.
+// Example: Messages: 1795755600000,
+const APPS_ALLOWED_UNTIL = {
+};
+
+// Apps from BLOCKED_APPS allowed for some minutes of use (time while open)
+// until a set time. Once the minutes are used up, they are quit again
+// whenever they're open. Example: Messages: { until: 1796101200000, minutes: 10 },
+const APP_MINUTES_ALLOWED = {
 };
 
 // Sites from BLOCKED_SITES that are allowed again until a set time
@@ -101,11 +122,37 @@ function shouldClose(url) {
   return false;
 }
 
+// Sites from LIMITED_SITES whose limits are off until a set time (milliseconds
+// since 1970). Until then they are treated like any other site: not timed,
+// not closed, and their time doesn't count toward a shared daily limit.
+// Example: Substack: 1795755600000,
+const LIMITS_OFF_UNTIL = {
+};
+
+// Temporary changes to a site's limits, each until a set time (milliseconds
+// since 1970). perSessionMinutes 0 means no sitting limit. ownDailyLimit:
+// counted on its own instead of in a shared daily limit.
+// Example: Amazon: { until: 1795928400000, perSessionMinutes: 0, perDayMinutes: 60, ownDailyLimit: true },
+const LIMIT_CHANGES = {
+};
+
+function currentLimits(name) {
+  const change = LIMIT_CHANGES[name];
+  if (change && change.until > Date.now()) return change;
+  return LIMITED_SITES[name];
+}
+
+function limitsOff(name) {
+  return (LIMITS_OFF_UNTIL[name] || 0) > Date.now();
+}
+
 function limitedGroupFor(url) {
   const u = parseUrl(url);
   if (!u) return null;
   for (const name in LIMITED_SITES) {
-    if (LIMITED_SITES[name].sites.some((site) => onSite(u.host, site))) return name;
+    if (LIMITED_SITES[name].sites.some((site) => onSite(u.host, site))) {
+      return limitsOff(name) ? null : name;
+    }
   }
   return null;
 }
@@ -156,11 +203,14 @@ function dayKey(ms) {
 
 // Where a site's daily time is counted: its own name, or the shared limit it's in.
 function dailyBucket(name) {
-  for (const shared in SHARED_DAILY_LIMITS) {
-    const limit = SHARED_DAILY_LIMITS[shared];
-    if (limit.members.indexOf(name) >= 0) return { key: shared, minutes: limit.perDayMinutes };
+  const limits = currentLimits(name);
+  if (!limits.ownDailyLimit) {
+    for (const shared in SHARED_DAILY_LIMITS) {
+      const limit = SHARED_DAILY_LIMITS[shared];
+      if (limit.members.indexOf(name) >= 0) return { key: shared, minutes: limit.perDayMinutes };
+    }
   }
-  return { key: name, minutes: LIMITED_SITES[name].perDayMinutes };
+  return { key: name, minutes: limits.perDayMinutes };
 }
 
 function usedUpToday(state, name) {
@@ -197,7 +247,7 @@ function checkOnce(state) {
 
   const countedThisCheck = {};
   for (const name in LIMITED_SITES) {
-    const limits = LIMITED_SITES[name];
+    const limits = currentLimits(name);
     const bucket = dailyBucket(name).key;
     let session = state.sessions[name];
     if (session && now - session.lastSeen > GRACE_SECONDS * 1000) {
@@ -234,7 +284,8 @@ function checkOnce(state) {
     }
   }
 
-  closed += quitBlockedApps(now);
+  closed += quitBlockedApps(now, state, tick);
+  closed += checkLimitedApps(now, state, tick);
   return closed;
 }
 
@@ -244,14 +295,68 @@ const quitting = {};
 // Quits any blocked app that is open. Asks it to quit normally first, and
 // forces it if it is still open FORCE_QUIT_SECONDS later. Returns how many
 // apps it newly asked to quit.
-function quitBlockedApps(now) {
+function quitBlockedApps(now, state, tick) {
   let asked = 0;
   for (const name in BLOCKED_APPS) {
     const info = BLOCKED_APPS[name];
+    if ((APPS_ALLOWED_UNTIL[name] || 0) > now || !appIsRunning(info.bundleId)) {
+      delete quitting[name];
+      continue;
+    }
+    const allowance = APP_MINUTES_ALLOWED[name];
+    if (allowance && allowance.until > now) {
+      const key = 'app:' + name;
+      const limit = allowance.minutes * 60 * 1000;
+      if ((state.used[key] || 0) < limit) {
+        state.used[key] = (state.used[key] || 0) + tick;
+        if (state.used[key] < limit) {
+          delete quitting[name]; // still has minutes left today
+          continue;
+        }
+      }
+    }
+    const q = quitting[name];
+    if (!q) {
+      quitApp(info.process, false);
+      quitting[name] = { at: now, forced: false };
+      asked++;
+    } else if (!q.forced && now - q.at > FORCE_QUIT_SECONDS * 1000) {
+      quitApp(info.process, true);
+      q.forced = true;
+    }
+  }
+  return asked;
+}
+
+// Counts time for apps in LIMITED_APPS and quits them when they go over a limit.
+// Returns how many apps it newly asked to quit.
+function checkLimitedApps(now, state, tick) {
+  let asked = 0;
+  for (const name in LIMITED_APPS) {
+    const info = LIMITED_APPS[name];
+    let session = state.sessions[name];
+    if (session && now - session.lastSeen > GRACE_SECONDS * 1000) {
+      delete state.sessions[name]; // quit long enough: that sitting is over
+      session = null;
+    }
     if (!appIsRunning(info.bundleId)) {
       delete quitting[name];
       continue;
     }
+    const dayLimit = info.perDayMinutes * 60 * 1000;
+    if (!quitting[name] && (state.used[name] || 0) < dayLimit) {
+      if (!session) {
+        session = state.sessions[name] = { used: 0, lastSeen: now };
+      } else {
+        session.used += tick;
+        state.used[name] = (state.used[name] || 0) + tick;
+        session.lastSeen = now;
+      }
+      const sessionOver = session.used >= info.perSessionMinutes * 60 * 1000;
+      if (!sessionOver && (state.used[name] || 0) < dayLimit) continue; // time left
+      delete state.sessions[name];
+    }
+    // Over a limit: ask it to quit, and force it if it's still open later.
     const q = quitting[name];
     if (!q) {
       quitApp(info.process, false);
