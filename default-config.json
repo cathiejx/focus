@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "rules": [
+    {"id": "YouTubeShorts", "name": "YouTube Shorts", "kind": "site", "sites": ["youtube.com/shorts"], "mode": "block"},
+    {"id": "Instagram", "name": "Instagram", "kind": "site", "sites": ["instagram.com"], "mode": "block"},
+    {"id": "Discord", "name": "Discord", "kind": "site", "sites": ["discord.com", "discord.gg"], "mode": "block"},
+    {"id": "Gauntle", "name": "Gauntle", "kind": "site", "sites": ["gauntle.com"], "mode": "block"},
+    {"id": "Tetrio", "name": "Tetr.io", "kind": "site", "sites": ["tetr.io"], "mode": "block"},
+    {"id": "Tetris", "name": "Tetris", "kind": "site", "sites": ["tetris.com"], "mode": "block"},
+    {"id": "SetWithForks", "name": "Set with Forks", "kind": "site", "sites": ["setwithforks.com"], "mode": "block"},
+    {"id": "MahjongSoul", "name": "Mahjong Soul", "kind": "site", "sites": ["mahjongsoul.game.yo-star.com", "mahjongsoul.com"], "mode": "block"},
+    {"id": "Signal", "name": "Signal", "kind": "app", "bundleId": "org.whispersystems.signal-desktop", "process": "Signal", "mode": "block"},
+    {"id": "Messages", "name": "Messages", "kind": "app", "bundleId": "com.apple.MobileSMS", "process": "Messages", "mode": "limit", "perSessionMinutes": 3, "perDayMinutes": 20},
+    {"id": "Gmail", "name": "Gmail", "kind": "site", "sites": ["mail.google.com", "gmail.com"], "mode": "limit", "perSessionMinutes": 3, "perDayMinutes": 15},
+    {"id": "Outlook", "name": "Outlook", "kind": "site", "sites": ["outlook.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com", "outlook.cloud.microsoft"], "mode": "limit", "perSessionMinutes": 3, "perDayMinutes": 15},
+    {"id": "Amazon", "name": "Amazon", "kind": "site", "sites": ["amazon.com"], "mode": "limit", "perSessionMinutes": 2, "perDayMinutes": 10},
+    {"id": "RNGdle", "name": "RNGdle", "kind": "site", "sites": ["rngdle.com"], "mode": "limit", "perSessionMinutes": 0, "perDayMinutes": 1}
+  ],
+  "focus": null,
+  "settings": { "notify": false }
+}

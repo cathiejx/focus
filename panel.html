@@ -1,0 +1,835 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>focus</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231f5f4a'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23fffdf8'/%3E%3C/svg%3E">
+<style>
+  :root {
+    --paper: #f6f3ec; --card: #fffdf8; --ink: #1d1b16; --muted: #6f6a5e; --line: #e2dccd;
+    --accent: #1f5f4a; --accent-ink: #ffffff; --accent-soft: #e3efe9;
+    --block: #a33a2a; --block-soft: #f6e4df; --limit: #8a5a00; --limit-soft: #f5ead0; --off-soft: #ece8dd;
+    --shadow: 0 1px 2px rgba(40, 30, 10, .06), 0 8px 24px rgba(40, 30, 10, .05);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #16150f; --card: #1f1d16; --ink: #f0ebdd; --muted: #a39c8a; --line: #353124;
+      --accent: #6fc7a6; --accent-ink: #0d1f18; --accent-soft: #1d3329;
+      --block: #f0907f; --block-soft: #3a211c; --limit: #e8bd62; --limit-soft: #382d14; --off-soft: #2a2720;
+      --shadow: none;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { background: var(--paper); }
+  body { margin: 0; color: var(--ink); font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 28px 20px 64px; }
+  header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
+  h1 { font: 700 34px/1 ui-rounded, "SF Pro Rounded", -apple-system, system-ui, sans-serif; letter-spacing: -.02em; margin: 0; }
+  h1 span { color: var(--accent); }
+  h2 { font: 650 18px/1.2 ui-rounded, "SF Pro Rounded", -apple-system, system-ui, sans-serif; margin: 0; }
+  h3 { font-size: 12px; font-weight: 650; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); margin: 22px 0 6px; }
+  p { margin: 0; }
+  .muted { color: var(--muted); }
+  .small { font-size: 13px; }
+  .health { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--line); flex: none; }
+  .health.ok .dot { background: var(--accent); }
+  .health.bad { color: var(--block); font-weight: 600; }
+  .health.bad .dot { background: var(--block); }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px; margin-bottom: 18px; box-shadow: var(--shadow); }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .card-head p { margin-top: 3px; }
+
+  button, select, input, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; border: 1px solid var(--line); background: var(--card); border-radius: 9px; padding: 6px 12px; font-weight: 550; white-space: nowrap; }
+  button:hover { border-color: var(--muted); }
+  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  button.primary:hover { filter: brightness(1.08); }
+  button.danger { color: var(--block); }
+  button.quiet { border-color: transparent; background: none; color: var(--muted); }
+  button.quiet:hover { color: var(--ink); border-color: var(--line); }
+  button:disabled { opacity: .5; cursor: default; }
+  input[type=text], input[type=number], select, textarea { border: 1px solid var(--line); background: var(--paper); border-radius: 9px; padding: 6px 10px; }
+  input[type=number] { width: 78px; }
+  textarea { width: 100%; min-height: 76px; resize: vertical; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 13.5px; }
+  label { cursor: pointer; }
+
+  /* focus mode */
+  #focus-card.on { border-color: var(--accent); background: linear-gradient(180deg, var(--accent-soft), var(--card) 70%); }
+  .countdown { font: 700 40px/1.1 ui-rounded, "SF Pro Rounded", -apple-system, system-ui, sans-serif; letter-spacing: -.02em; margin: 10px 0 2px; font-variant-numeric: tabular-nums; }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .stack { display: grid; gap: 12px; margin-top: 16px; }
+  .field-label { font-weight: 600; margin-bottom: 6px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 999px; padding: 3px 11px; font-size: 13.5px; background: var(--paper); user-select: none; }
+  label.chip:has(input:checked) { background: var(--accent-soft); border-color: var(--accent); }
+  .chip input { accent-color: var(--accent); margin: 0; }
+  .chip button { border: 0; background: none; padding: 0 0 0 2px; color: var(--muted); font-size: 15px; line-height: 1; }
+  button.chip { font-weight: 500; }
+
+  /* rules */
+  .rule { display: flex; align-items: center; gap: 14px; padding: 12px 0; border-top: 1px solid var(--line); }
+  h3 + .rule { border-top: 0; }
+  .rule-main { flex: 1; min-width: 0; }
+  .rule-name { font-weight: 650; }
+  .rule-kind { font-size: 11px; font-weight: 650; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; margin-left: 6px; vertical-align: 1px; }
+  .rule-sites { font-size: 13px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .state { display: inline-block; font-size: 13px; margin-top: 4px; padding: 1px 9px; border-radius: 999px; }
+  .state.blocked { background: var(--block-soft); color: var(--block); }
+  .state.limited { background: var(--limit-soft); color: var(--limit); }
+  .state.open { background: var(--accent-soft); color: var(--accent); }
+  .state.off { background: var(--off-soft); color: var(--muted); }
+  .rule-actions { display: flex; gap: 6px; flex: none; }
+  .empty { padding: 18px 0 4px; color: var(--muted); }
+
+  /* dialogs */
+  dialog { border: 1px solid var(--line); border-radius: 16px; background: var(--card); color: var(--ink); padding: 22px; width: min(540px, calc(100vw - 32px)); box-shadow: 0 20px 60px rgba(0, 0, 0, .25); }
+  dialog::backdrop { background: rgba(20, 16, 8, .45); }
+  dialog h2 { margin-bottom: 14px; }
+  .option { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 11px; }
+  .option:has(> input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+  .option input[type=radio] { margin-top: 4px; accent-color: var(--accent); }
+  .option .sub { margin-top: 8px; }
+  .segmented { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .segmented button { border: 0; border-radius: 0; background: none; }
+  .segmented button[aria-pressed=true] { background: var(--accent); color: var(--accent-ink); }
+  .dialog-foot { display: flex; justify-content: space-between; gap: 10px; margin-top: 20px; }
+  .error { color: var(--block); font-size: 13.5px; min-height: 1.4em; margin-top: 10px; }
+  [hidden] { display: none !important; }
+  #toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--ink); color: var(--paper); padding: 9px 16px; border-radius: 999px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity .2s; }
+  #toast.show { opacity: 1; }
+  footer { color: var(--muted); font-size: 13px; padding: 4px 4px 0; }
+  @media (max-width: 560px) { .rule { flex-direction: column; align-items: stretch; } .rule-actions { justify-content: flex-end; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>focus<span>.</span></h1>
+    <div id="health" class="health"><span class="dot"></span><span id="health-text">Checking…</span></div>
+  </header>
+
+  <section id="focus-card" class="card" aria-labelledby="focus-title">
+    <div id="focus-off">
+      <div class="card-head">
+        <div>
+          <h2 id="focus-title">Focus mode</h2>
+          <p class="muted">Closes every website except the ones you allow, for a set time.</p>
+        </div>
+      </div>
+      <div class="stack">
+        <div>
+          <div class="field-label">For how long</div>
+          <div class="row">
+            <select id="focus-dur" aria-label="Focus mode length">
+              <option value="15">15 minutes</option>
+              <option value="25">25 minutes</option>
+              <option value="45">45 minutes</option>
+              <option value="60" selected>1 hour</option>
+              <option value="90">1½ hours</option>
+              <option value="120">2 hours</option>
+              <option value="180">3 hours</option>
+              <option value="custom">Other…</option>
+            </select>
+            <span id="focus-custom-wrap" hidden><input type="number" id="focus-custom" min="1" max="1440" value="30" aria-label="Minutes"> minutes</span>
+          </div>
+        </div>
+        <div>
+          <div class="field-label">Always allowed</div>
+          <div class="chips">
+            <label class="chip"><input type="checkbox" id="allow-claude" checked> Claude</label>
+            <label class="chip"><input type="checkbox" id="allow-google" checked> Google search</label>
+            <label class="chip"><input type="checkbox" id="allow-signin" checked> Sign-in pages (Google, Microsoft)</label>
+          </div>
+        </div>
+        <div>
+          <div class="field-label">Sites open right now <span class="muted small" style="font-weight:400">(untick any you don't need)</span></div>
+          <div class="chips" id="focus-open"></div>
+        </div>
+        <div>
+          <div class="field-label">Also allow</div>
+          <div class="chips" id="focus-extra" style="margin-bottom:8px"></div>
+          <div class="row">
+            <input type="text" id="focus-add" placeholder="example.com" aria-label="Site to allow" style="width:220px">
+            <button id="focus-add-btn">Add</button>
+          </div>
+        </div>
+        <div class="row">
+          <button class="primary" id="focus-start">Start focus mode</button>
+          <span class="muted small">Tabs on any other site close as soon as it starts.</span>
+        </div>
+      </div>
+    </div>
+    <div id="focus-on" hidden>
+      <h2>Focus mode is on</h2>
+      <div class="countdown" id="focus-left">–</div>
+      <p class="muted" id="focus-until"></p>
+      <div class="stack">
+        <div>
+          <div class="field-label">Allowed sites</div>
+          <div class="chips" id="focus-allowed"></div>
+        </div>
+        <div class="row">
+          <input type="text" id="focus-on-add" placeholder="Allow another site" aria-label="Site to allow" style="width:220px">
+          <button id="focus-on-add-btn">Allow</button>
+        </div>
+        <div class="row">
+          <button id="focus-extend">Add 15 minutes</button>
+          <button class="danger" id="focus-end">End now</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="rules-title">
+    <div class="card-head">
+      <div>
+        <h2 id="rules-title">Sites and apps</h2>
+        <p class="muted">Block them, give them a time limit, or unblock them for a while.</p>
+      </div>
+      <button class="primary" id="add-rule">Add a site or app</button>
+    </div>
+    <div id="rules"></div>
+  </section>
+
+  <section class="card">
+    <h2>Settings</h2>
+    <div class="stack">
+      <label class="row"><input type="checkbox" id="notify" style="accent-color:var(--accent)"> Show a "focus" notification when something is closed</label>
+    </div>
+  </section>
+
+  <footer>
+    Works in Safari, Chrome, Edge, Brave, Arc and Vivaldi on this Mac. Firefox isn't covered. Daily limits start again at midnight.
+  </footer>
+</div>
+
+<dialog id="rule-dialog" aria-labelledby="rule-dialog-title">
+  <h2 id="rule-dialog-title">Add a site or app</h2>
+  <div class="stack" style="margin-top:0">
+    <div id="rd-kind-wrap">
+      <div class="segmented" role="group" aria-label="What kind of thing">
+        <button type="button" id="rd-kind-site" aria-pressed="true">Websites</button>
+        <button type="button" id="rd-kind-app" aria-pressed="false">App</button>
+      </div>
+    </div>
+    <div id="rd-site-fields">
+      <div class="field-label">Sites</div>
+      <textarea id="rd-sites" placeholder="instagram.com&#10;youtube.com/shorts" aria-label="Sites, one per line"></textarea>
+      <p class="muted small">One per line. Add a path to cover only part of a site, like youtube.com/shorts.</p>
+      <div id="rd-open-wrap" style="margin-top:8px" hidden>
+        <div class="muted small" style="margin-bottom:4px">Open right now (click to add):</div>
+        <div class="chips" id="rd-open"></div>
+      </div>
+    </div>
+    <div id="rd-app-fields" hidden>
+      <div class="field-label">App</div>
+      <select id="rd-app" aria-label="App" style="width:100%"></select>
+    </div>
+    <div>
+      <div class="field-label">Name</div>
+      <input type="text" id="rd-name" maxlength="60" style="width:100%" aria-label="Name">
+    </div>
+    <div>
+      <div class="field-label">What to do</div>
+      <div style="display:grid; gap:8px">
+        <label class="option"><input type="radio" name="rd-mode" value="block" checked><div><b>Block</b><div class="muted small">Close it as soon as it's opened.</div></div></label>
+        <label class="option"><input type="radio" name="rd-mode" value="limit"><div><b>Time limit</b>
+          <div class="sub small">
+            <div class="row">Close after <input type="number" id="rd-session" min="0" max="1440" step="any" aria-label="Minutes per sitting"> minutes in one sitting</div>
+            <div class="row" style="margin-top:6px">At most <input type="number" id="rd-day" min="0" max="1440" step="any" aria-label="Minutes per day"> minutes a day</div>
+            <div class="muted" style="margin-top:6px">Leave either one empty for no limit of that kind.</div>
+            <label class="row" id="rd-persite-wrap" style="margin-top:6px"><input type="checkbox" id="rd-persite"> Each site gets its own sitting timer (they share the daily minutes)</label>
+          </div></div></label>
+        <label class="option"><input type="radio" name="rd-mode" value="off"><div><b>Off</b><div class="muted small">Keep it in the list but don't apply it.</div></div></label>
+      </div>
+    </div>
+    <div id="rd-length-wrap">
+      <div class="field-label">For how long</div>
+      <div class="row">
+        <select id="rd-length" aria-label="How long this rule lasts">
+          <option value="always">Always</option>
+          <option value="today">Until midnight tonight</option>
+          <option value="next">For the next…</option>
+          <option value="keep" hidden>As set</option>
+        </select>
+        <span id="rd-next-wrap" hidden><input type="number" id="rd-next" min="1" value="1" step="any" aria-label="Amount">
+          <select id="rd-next-unit" aria-label="Unit"><option value="60">hours</option><option value="1">minutes</option><option value="1440">days</option></select></span>
+      </div>
+    </div>
+  </div>
+  <div class="error" id="rd-error" role="alert"></div>
+  <div class="dialog-foot">
+    <button type="button" class="danger quiet" id="rd-remove">Remove</button>
+    <div class="row"><button type="button" id="rd-cancel">Cancel</button><button type="button" class="primary" id="rd-save">Save</button></div>
+  </div>
+</dialog>
+
+<dialog id="pass-dialog" aria-labelledby="pd-title">
+  <h2 id="pd-title">Unblock</h2>
+  <div style="display:grid; gap:8px">
+    <label class="option"><input type="radio" name="pd-kind" value="open" checked><div><b id="pd-open-label">Unblock it</b>
+      <div class="sub small row">until
+        <select id="pd-until" aria-label="Until when">
+          <option value="15">15 minutes from now</option>
+          <option value="30">30 minutes from now</option>
+          <option value="60">1 hour from now</option>
+          <option value="120">2 hours from now</option>
+          <option value="today" selected>midnight tonight</option>
+          <option value="custom">other…</option>
+        </select>
+        <span id="pd-custom-wrap" hidden><input type="number" id="pd-custom" min="1" value="45" aria-label="Minutes from now"> minutes from now</span>
+      </div></div></label>
+    <label class="option"><input type="radio" name="pd-kind" value="budget"><div><b>Allow some minutes of use today</b>
+      <div class="sub small row"><input type="number" id="pd-minutes" min="1" max="1440" value="10" step="any" aria-label="Minutes of use"> minutes, counted only while it's open</div>
+      <div class="muted small" style="margin-top:4px">When they're used up it closes until midnight. No sitting limit while they last.</div></div></label>
+  </div>
+  <div class="error" id="pd-error" role="alert"></div>
+  <div class="dialog-foot">
+    <span></span>
+    <div class="row"><button type="button" id="pd-cancel">Cancel</button><button type="button" class="primary" id="pd-save">Unblock</button></div>
+  </div>
+</dialog>
+
+<div id="toast" role="status"></div>
+
+<script>
+'use strict';
+const TOKEN = '__FOCUS_TOKEN__';
+const PRESETS = {
+  claude: ['claude.ai', 'claude.com'],
+  google: ['www.google.com'],
+  signin: ['accounts.google.com', 'login.microsoftonline.com', 'login.live.com'],
+};
+const MIN = 60 * 1000;
+
+let config = null;      // the settings, as last saved
+let status = null;      // what focus last reported (open sites, minutes used)
+let apps = null;        // installed apps, loaded when first needed
+let saving = false;
+let unreachable = false; // the panel's own helper program isn't answering
+let rulesKey = '';
+let focusKey = '';
+const draft = { unticked: {}, extra: [] };   // focus mode choices not started yet
+
+const $ = (id) => document.getElementById(id);
+
+// Small helper to build page elements safely (text is never treated as HTML).
+function el(tag, props, ...kids) {
+  const node = document.createElement(tag);
+  for (const k in (props || {})) {
+    if (k === 'class') node.className = props[k];
+    else if (k.startsWith('on')) node.addEventListener(k.slice(2), props[k]);
+    else if (props[k] === true) node.setAttribute(k, '');
+    else if (props[k] !== false && props[k] != null) node.setAttribute(k, props[k]);
+  }
+  for (const kid of kids.flat()) {
+    if (kid != null && kid !== false) node.append(kid);
+  }
+  return node;
+}
+
+// ---------------------------------------------------------------- words and times
+
+function endOfToday() {
+  const d = new Date();
+  d.setHours(24, 0, 0, 0);
+  return d.getTime();
+}
+
+function clockTime(ms) {
+  const d = new Date(ms);
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const today = new Date();
+  if (ms === endOfToday()) return 'midnight';
+  if (d.toDateString() === today.toDateString()) return time;
+  const tomorrow = new Date(today);
+  tomorrow.setDate(today.getDate() + 1);
+  if (d.toDateString() === tomorrow.toDateString()) return time + ' tomorrow';
+  return d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) + ', ' + time;
+}
+
+function minutesWords(n) {
+  const r = Math.round(n * 100) / 100;
+  if (r >= 60 && r % 60 === 0) return (r / 60) + (r === 60 ? ' hour' : ' hours');
+  return r + (r === 1 ? ' minute' : ' minutes');
+}
+
+// 3:07, or 1 h 05 min
+function stopwatch(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s >= 3600) return Math.floor(s / 3600) + ' h ' + String(Math.floor((s % 3600) / 60)).padStart(2, '0') + ' min';
+  return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+}
+
+// "example.com/path" from whatever was typed; null if it isn't a site.
+function tidySite(text) {
+  let s = String(text).trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/[?#].*$/, '');
+  const slash = s.indexOf('/');
+  let host = slash < 0 ? s : s.slice(0, slash);
+  const path = slash < 0 ? '' : s.slice(slash).replace(/\/+$/, '');
+  host = host.replace(/^[^@]*@/, '').replace(/:\d+$/, '').replace(/\.$/, '').replace(/^www\./, '');
+  if (!host || host.indexOf('.') < 0 || /[^a-z0-9.\-_]/.test(host) || /\s/.test(path)) return null;
+  if (host === 'localhost' || host === '127.0.0.1') return null;
+  return host + path;
+}
+
+function openHosts() {
+  return (status && Array.isArray(status.openHosts)) ? status.openHosts : [];
+}
+
+function toast(text) {
+  const t = $('toast');
+  t.textContent = text;
+  t.classList.add('show');
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.remove('show'), 2600);
+}
+
+function newId(prefix) {
+  return prefix + Math.random().toString(36).slice(2, 10);
+}
+
+// ---------------------------------------------------------------- talking to focus
+
+async function load() {
+  try {
+    const res = await fetch('/api/state', { cache: 'no-store' });
+    const data = await res.json();
+    status = data.status;
+    unreachable = false;
+    if (!saving && data.config && JSON.stringify(data.config) !== JSON.stringify(config)) config = data.config;
+  } catch (e) {
+    unreachable = true;
+  }
+  render();
+}
+
+// Makes a change to the settings and saves it straight away.
+async function save(change) {
+  if (!config) return false;
+  const next = JSON.parse(JSON.stringify(config));
+  change(next);
+  saving = true;
+  try {
+    const res = await fetch('/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Focus-Token': TOKEN },
+      body: JSON.stringify(next),
+    });
+    const data = await res.json();
+    if (res.status === 403 && data.error === 'reload') { location.reload(); return false; }
+    if (!res.ok) throw new Error(data.error || 'not saved');
+    config = data.config;
+    render();
+    return true;
+  } catch (e) {
+    toast("Couldn't save: " + e.message);
+    return false;
+  } finally {
+    saving = false;
+  }
+}
+
+// ---------------------------------------------------------------- the page
+
+function render() {
+  renderHealth();
+  if (!config) return;
+  renderFocus();
+  renderRules();
+  $('notify').checked = !!(config.settings && config.settings.notify);
+}
+
+function renderHealth() {
+  const h = $('health');
+  const fresh = status && status.at && Date.now() - status.at < 30 * 1000;
+  let text = 'Running';
+  let cls = 'health ok';
+  if (unreachable) { text = "The control panel has stopped responding. Try reloading this page"; cls = 'health bad'; }
+  else if (!config) { text = "Can't read the settings"; cls = 'health bad'; }
+  else if (!fresh) { text = "focus isn't running, so nothing is being closed"; cls = 'health bad'; }
+  else if (status.configOk === false) { text = 'Running on older settings (the settings file has a problem)'; cls = 'health bad'; }
+  h.className = cls;
+  $('health-text').textContent = text;
+}
+
+function focusActive() {
+  return !!(config && config.focus && config.focus.endsAt > Date.now());
+}
+
+function renderFocus() {
+  const on = focusActive();
+  $('focus-card').classList.toggle('on', on);
+  $('focus-off').hidden = on;
+  $('focus-on').hidden = !on;
+  if (on) {
+    const left = config.focus.endsAt - Date.now();
+    $('focus-left').textContent = stopwatch(left) + ' left';
+    $('focus-until').textContent = 'Until ' + clockTime(config.focus.endsAt) + '. Every other website closes as soon as it opens.';
+    const key = 'on|' + JSON.stringify(config.focus.allowed);
+    if (key !== focusKey) {
+      focusKey = key;
+      $('focus-allowed').replaceChildren(...config.focus.allowed.map((site) =>
+        el('span', { class: 'chip' }, site === 'www.google.com' ? 'Google search' : site,
+          el('button', { type: 'button', 'aria-label': 'Stop allowing ' + site, title: 'Stop allowing', onclick: () => save((c) => { if (c.focus) c.focus.allowed = c.focus.allowed.filter((s) => s !== site); }) }, '×'))));
+    }
+    return;
+  }
+  const hosts = openHosts();
+  const key = 'off|' + JSON.stringify([hosts, draft]);
+  if (key === focusKey) return;
+  focusKey = key;
+  $('focus-open').replaceChildren(...(hosts.length ? hosts.map((host) =>
+    el('label', { class: 'chip' },
+      el('input', { type: 'checkbox', checked: !draft.unticked[host], onchange: (e) => { if (e.target.checked) delete draft.unticked[host]; else draft.unticked[host] = true; } }),
+      ' ' + host)) : [el('span', { class: 'muted small' }, 'No websites are open in a browser right now.')]));
+  $('focus-extra').replaceChildren(...draft.extra.map((site) =>
+    el('span', { class: 'chip' }, site,
+      el('button', { type: 'button', 'aria-label': 'Remove ' + site, onclick: () => { draft.extra = draft.extra.filter((s) => s !== site); renderFocus(); } }, '×'))));
+}
+
+function ruleEnded(rule) {
+  return !!(rule.activeUntil && rule.activeUntil <= Date.now());
+}
+
+function activePass(rule) {
+  return rule.pass && rule.pass.until > Date.now() ? rule.pass : null;
+}
+
+// What to say about a rule right now.
+function describe(rule) {
+  const st = (status && status.rules && status.rules[rule.id]) || {};
+  const pass = activePass(rule);
+  if (pass && pass.kind === 'open') return { tone: 'open', text: 'Unblocked until ' + clockTime(pass.until) };
+  if (pass && pass.kind === 'budget') {
+    const left = pass.minutes * MIN - (st.passUsed || 0);
+    if (left <= 0) return { tone: 'blocked', text: 'Its ' + minutesWords(pass.minutes) + ' are used up. Closed until ' + clockTime(pass.until) };
+    return { tone: 'open', text: stopwatch(left) + ' of use left, until ' + clockTime(pass.until) };
+  }
+  if (rule.mode === 'off' || ruleEnded(rule)) return { tone: 'off', text: 'Off' };
+  const until = rule.activeUntil ? ' until ' + clockTime(rule.activeUntil) : '';
+  if (rule.mode === 'block') return { tone: 'blocked', text: 'Blocked' + until };
+  const parts = [];
+  if (rule.perSessionMinutes) parts.push(minutesWords(rule.perSessionMinutes) + ' a sitting');
+  if (rule.perDayMinutes) parts.push(minutesWords(rule.perDayMinutes) + ' a day');
+  const text = parts.join(', ') + until;
+  const used = st.usedToday || 0;
+  if (rule.perDayMinutes && used >= rule.perDayMinutes * MIN) return { tone: 'blocked', text: text + '. Used up for today' };
+  return { tone: 'limited', text: text + (used >= 1000 ? '. ' + stopwatch(used) + ' used today' : '') };
+}
+
+function groupOf(rule) {
+  if (rule.mode === 'off' || ruleEnded(rule)) return 'off';
+  return rule.mode;
+}
+
+function renderRules() {
+  const box = $('rules');
+  // Rebuild the list only when its shape changes; otherwise just refresh the wording.
+  const key = JSON.stringify(config.rules.map((r) => [r, !!activePass(r), ruleEnded(r)]));
+  if (key !== rulesKey) {
+    rulesKey = key;
+    const groups = [['block', 'Blocked'], ['limit', 'Time limits'], ['off', 'Off']];
+    const kids = [];
+    for (const [g, title] of groups) {
+      const rules = config.rules.filter((r) => groupOf(r) === g).sort((a, b) => a.name.localeCompare(b.name));
+      if (!rules.length) continue;
+      kids.push(el('h3', null, title));
+      for (const rule of rules) kids.push(ruleRow(rule));
+    }
+    if (!kids.length) kids.push(el('p', { class: 'empty' }, 'Nothing here yet. Add a site or app to block or limit it.'));
+    box.replaceChildren(...kids);
+  }
+  for (const rule of config.rules) {
+    const node = document.getElementById('state-' + rule.id);
+    if (!node) continue;
+    const d = describe(rule);
+    if (node.textContent !== d.text) node.textContent = d.text;
+    node.className = 'state ' + d.tone;
+  }
+}
+
+function ruleRow(rule) {
+  const pass = activePass(rule);
+  const off = groupOf(rule) === 'off';
+  const what = rule.kind === 'app' ? null : rule.sites.join(', ');
+  const actions = [];
+  if (pass) {
+    actions.push(el('button', { type: 'button', onclick: () => save((c) => { const r = c.rules.find((x) => x.id === rule.id); if (r) delete r.pass; }) },
+      rule.mode === 'block' ? 'Block again' : (rule.mode === 'limit' ? 'Back to its limits' : 'End it')));
+  } else if (!off) {
+    actions.push(el('button', { type: 'button', onclick: () => openPassDialog(rule) }, 'Unblock…'));
+  }
+  actions.push(el('button', { type: 'button', class: 'quiet', onclick: () => openRuleDialog(rule) }, 'Edit'));
+  return el('div', { class: 'rule' },
+    el('div', { class: 'rule-main' },
+      el('div', null, el('span', { class: 'rule-name' }, rule.name), rule.kind === 'app' ? el('span', { class: 'rule-kind' }, 'app') : null),
+      what && what !== rule.name.toLowerCase() ? el('div', { class: 'rule-sites', title: what }, what) : null,
+      el('span', { class: 'state', id: 'state-' + rule.id })),
+    el('div', { class: 'rule-actions' }, actions));
+}
+
+// ---------------------------------------------------------------- focus mode controls
+
+function addDraftSite(inputId) {
+  const input = $(inputId);
+  const site = tidySite(input.value);
+  if (!site) { if (input.value.trim()) toast("That doesn't look like a site address"); return null; }
+  input.value = '';
+  return site;
+}
+
+$('focus-dur').addEventListener('change', () => { $('focus-custom-wrap').hidden = $('focus-dur').value !== 'custom'; });
+$('focus-add-btn').addEventListener('click', () => {
+  const site = addDraftSite('focus-add');
+  if (site && !draft.extra.includes(site)) { draft.extra.push(site); renderFocus(); }
+});
+$('focus-add').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('focus-add-btn').click(); });
+
+$('focus-start').addEventListener('click', async () => {
+  let minutes = $('focus-dur').value === 'custom' ? parseFloat($('focus-custom').value) : parseFloat($('focus-dur').value);
+  if (!(minutes > 0) || minutes > 1440) { toast('Choose a length between 1 minute and 24 hours'); return; }
+  const allowed = [];
+  const add = (s) => { if (!allowed.includes(s)) allowed.push(s); };
+  if ($('allow-claude').checked) PRESETS.claude.forEach(add);
+  if ($('allow-google').checked) PRESETS.google.forEach(add);
+  if ($('allow-signin').checked) PRESETS.signin.forEach(add);
+  openHosts().filter((h) => !draft.unticked[h]).forEach(add);
+  draft.extra.forEach(add);
+  const start = Date.now();
+  const ok = await save((c) => { c.focus = { startedAt: start, endsAt: start + minutes * MIN, allowed: allowed }; });
+  if (ok) { draft.unticked = {}; draft.extra = []; toast('Focus mode is on'); }
+});
+
+$('focus-end').addEventListener('click', () => save((c) => { c.focus = null; }));
+$('focus-extend').addEventListener('click', () => save((c) => { if (c.focus) c.focus.endsAt += 15 * MIN; }));
+$('focus-on-add-btn').addEventListener('click', () => {
+  const site = addDraftSite('focus-on-add');
+  if (site) save((c) => { if (c.focus && !c.focus.allowed.includes(site)) c.focus.allowed.push(site); });
+});
+$('focus-on-add').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('focus-on-add-btn').click(); });
+
+$('notify').addEventListener('change', (e) => save((c) => { c.settings = { notify: e.target.checked }; }));
+
+// ---------------------------------------------------------------- unblock dialog
+
+let passRule = null;
+
+function openPassDialog(rule) {
+  passRule = rule;
+  $('pd-title').textContent = 'Unblock ' + rule.name;
+  $('pd-open-label').textContent = rule.mode === 'limit' ? 'Lift its limits' : 'Unblock it';
+  document.querySelector('input[name=pd-kind][value=open]').checked = true;
+  $('pd-until').value = 'today';
+  $('pd-custom-wrap').hidden = true;
+  $('pd-error').textContent = '';
+  $('pass-dialog').showModal();
+}
+
+$('pd-until').addEventListener('change', () => { $('pd-custom-wrap').hidden = $('pd-until').value !== 'custom'; });
+$('pd-minutes').addEventListener('focus', () => { document.querySelector('input[name=pd-kind][value=budget]').checked = true; });
+$('pd-cancel').addEventListener('click', () => $('pass-dialog').close());
+$('pd-save').addEventListener('click', async () => {
+  const kind = document.querySelector('input[name=pd-kind]:checked').value;
+  const pass = { id: newId('p'), kind: kind };
+  if (kind === 'open') {
+    const v = $('pd-until').value;
+    if (v === 'today') pass.until = endOfToday();
+    else {
+      const minutes = v === 'custom' ? parseFloat($('pd-custom').value) : parseFloat(v);
+      if (!(minutes > 0)) { $('pd-error').textContent = 'Enter how many minutes from now.'; return; }
+      pass.until = Date.now() + minutes * MIN;
+    }
+  } else {
+    const minutes = parseFloat($('pd-minutes').value);
+    if (!(minutes > 0) || minutes > 1440) { $('pd-error').textContent = 'Enter how many minutes of use to allow.'; return; }
+    pass.minutes = minutes;
+    pass.until = endOfToday();
+  }
+  const id = passRule.id;
+  const ok = await save((c) => { const r = c.rules.find((x) => x.id === id); if (r) r.pass = pass; });
+  if (ok) $('pass-dialog').close();
+});
+
+// ---------------------------------------------------------------- add / edit dialog
+
+let editing = null;      // the rule being edited, or null when adding
+let dialogKind = 'site';
+let nameTouched = false;
+let removeArmed = false;
+
+function setKind(kind) {
+  dialogKind = kind;
+  $('rd-kind-site').setAttribute('aria-pressed', kind === 'site');
+  $('rd-kind-app').setAttribute('aria-pressed', kind === 'app');
+  $('rd-site-fields').hidden = kind !== 'site';
+  $('rd-app-fields').hidden = kind !== 'app';
+  $('rd-persite-wrap').hidden = kind !== 'site';
+  if (kind === 'app') loadApps();
+  autoName();
+}
+
+async function loadApps() {
+  const select = $('rd-app');
+  if (!apps) {
+    select.replaceChildren(el('option', { value: '' }, 'Looking for apps…'));
+    try {
+      apps = (await (await fetch('/api/apps', { cache: 'no-store' })).json()).apps || [];
+    } catch (e) {
+      apps = [];
+    }
+  }
+  const current = editing && editing.kind === 'app' ? editing.bundleId : '';
+  const options = [el('option', { value: '' }, 'Choose an app…')];
+  if (current && !apps.some((a) => a.bundleId === current)) options.push(el('option', { value: current }, editing.name));
+  for (const a of apps) options.push(el('option', { value: a.bundleId }, a.name));
+  select.replaceChildren(...options);
+  select.value = current;
+}
+
+function typedSites() {
+  const good = [];
+  const bad = [];
+  for (const piece of $('rd-sites').value.split(/[\s,]+/)) {
+    if (!piece) continue;
+    const site = tidySite(piece);
+    if (!site) bad.push(piece);
+    else if (!good.includes(site)) good.push(site);
+  }
+  return { good: good, bad: bad };
+}
+
+function autoName() {
+  if (nameTouched) return;
+  let name = '';
+  if (dialogKind === 'site') {
+    const first = typedSites().good[0];
+    if (first) {
+      const host = first.split('/')[0];
+      const parts = host.split('.');
+      const base = parts.length > 1 ? parts[parts.length - 2] : parts[0];
+      name = base.charAt(0).toUpperCase() + base.slice(1) + (first.includes('/') ? ' ' + first.slice(first.indexOf('/')) : '');
+    }
+  } else {
+    const a = (apps || []).find((x) => x.bundleId === $('rd-app').value);
+    if (a) name = a.name;
+  }
+  $('rd-name').value = name;
+}
+
+function openRuleDialog(rule) {
+  editing = rule || null;
+  nameTouched = !!rule;
+  removeArmed = false;
+  $('rule-dialog-title').textContent = rule ? 'Edit ' + rule.name : 'Add a site or app';
+  $('rd-kind-wrap').hidden = !!rule;
+  $('rd-remove').hidden = !rule;
+  $('rd-remove').textContent = 'Remove';
+  $('rd-error').textContent = '';
+  $('rd-sites').value = rule && rule.kind === 'site' ? rule.sites.join('\n') : '';
+  $('rd-name').value = rule ? rule.name : '';
+  const mode = rule ? (ruleEnded(rule) ? 'off' : rule.mode) : 'block';
+  document.querySelector('input[name=rd-mode][value=' + mode + ']').checked = true;
+  $('rd-session').value = rule && rule.perSessionMinutes ? rule.perSessionMinutes : '';
+  $('rd-day').value = rule && rule.perDayMinutes ? rule.perDayMinutes : '';
+  $('rd-persite').checked = !!(rule && rule.sittingPer === 'site');
+  const keep = $('rd-length').querySelector('option[value=keep]');
+  if (rule && rule.activeUntil && rule.activeUntil > Date.now()) {
+    keep.hidden = false;
+    keep.textContent = 'Until ' + clockTime(rule.activeUntil) + ' (as set)';
+    $('rd-length').value = 'keep';
+  } else {
+    keep.hidden = true;
+    $('rd-length').value = 'always';
+  }
+  $('rd-next-wrap').hidden = true;
+  setKind(rule ? rule.kind : 'site');
+  const hosts = openHosts().map((h) => h.replace(/^www\./, '')).filter((h, i, all) => all.indexOf(h) === i);
+  $('rd-open-wrap').hidden = !hosts.length || !!rule;
+  $('rd-open').replaceChildren(...hosts.map((host) => el('button', { type: 'button', class: 'chip', onclick: () => {
+    const box = $('rd-sites');
+    if (!typedSites().good.includes(host)) box.value = (box.value.trim() ? box.value.trim() + '\n' : '') + host;
+    autoName();
+  } }, '+ ' + host)));
+  $('rule-dialog').showModal();
+}
+
+$('add-rule').addEventListener('click', () => openRuleDialog(null));
+$('rd-kind-site').addEventListener('click', () => setKind('site'));
+$('rd-kind-app').addEventListener('click', () => setKind('app'));
+$('rd-sites').addEventListener('input', autoName);
+$('rd-app').addEventListener('change', autoName);
+$('rd-name').addEventListener('input', () => { nameTouched = true; });
+$('rd-session').addEventListener('focus', () => { document.querySelector('input[name=rd-mode][value=limit]').checked = true; });
+$('rd-day').addEventListener('focus', () => { document.querySelector('input[name=rd-mode][value=limit]').checked = true; });
+$('rd-length').addEventListener('change', () => { $('rd-next-wrap').hidden = $('rd-length').value !== 'next'; });
+$('rd-cancel').addEventListener('click', () => $('rule-dialog').close());
+
+$('rd-remove').addEventListener('click', async () => {
+  if (!removeArmed) { removeArmed = true; $('rd-remove').textContent = 'Click again to remove'; return; }
+  const id = editing.id;
+  const ok = await save((c) => { c.rules = c.rules.filter((r) => r.id !== id); });
+  if (ok) $('rule-dialog').close();
+});
+
+$('rd-save').addEventListener('click', async () => {
+  const err = (text) => { $('rd-error').textContent = text; };
+  const rule = editing ? JSON.parse(JSON.stringify(editing)) : { id: newId('r'), kind: dialogKind };
+  if (rule.kind === 'site') {
+    const typed = typedSites();
+    if (typed.bad.length) return err("This doesn't look like a site address: " + typed.bad[0]);
+    if (!typed.good.length) return err('Add at least one site.');
+    rule.sites = typed.good;
+  } else {
+    const chosen = $('rd-app').value;
+    if (!chosen) return err('Choose an app.');
+    if (!editing || editing.bundleId !== chosen) {
+      const a = (apps || []).find((x) => x.bundleId === chosen);
+      if (!a) return err('Choose an app.');
+      rule.bundleId = a.bundleId;
+      rule.process = a.process;
+      rule.appPath = a.appPath;
+    }
+  }
+  rule.name = $('rd-name').value.trim() || (rule.kind === 'site' ? rule.sites[0] : rule.process);
+  rule.mode = document.querySelector('input[name=rd-mode]:checked').value;
+  delete rule.perSessionMinutes;
+  delete rule.perDayMinutes;
+  delete rule.sittingPer;
+  if (rule.mode === 'limit') {
+    const session = parseFloat($('rd-session').value) || 0;
+    const day = parseFloat($('rd-day').value) || 0;
+    if (session < 0 || day < 0 || session > 1440 || day > 1440) return err('Minutes must be between 0 and 1440.');
+    if (!session && !day) return err('Fill in at least one of the two limits.');
+    if (session && day && session > day) return err("A sitting can't be longer than the whole day's minutes.");
+    rule.perSessionMinutes = session;
+    rule.perDayMinutes = day;
+    if (rule.kind === 'site' && rule.sites.length > 1 && $('rd-persite').checked) rule.sittingPer = 'site';
+  }
+  const length = $('rd-length').value;
+  if (rule.mode === 'off' || length === 'always') delete rule.activeUntil;
+  else if (length === 'today') rule.activeUntil = endOfToday();
+  else if (length === 'next') {
+    const amount = parseFloat($('rd-next').value);
+    if (!(amount > 0)) return err('Enter how long the rule should last.');
+    rule.activeUntil = Date.now() + amount * parseFloat($('rd-next-unit').value) * MIN;
+  }
+  if (!editing && config.rules.some((r) => r.kind === 'app' && rule.kind === 'app' && r.bundleId === rule.bundleId)) {
+    return err('That app is already in the list. Edit it there.');
+  }
+  const ok = await save((c) => {
+    const i = c.rules.findIndex((r) => r.id === rule.id);
+    if (i >= 0) c.rules[i] = rule; else c.rules.push(rule);
+  });
+  if (ok) $('rule-dialog').close();
+});
+
+load();
+setInterval(load, 2000);
+setInterval(() => { if (config) { renderHealth(); renderFocus(); renderRules(); } }, 1000);
+</script>
+</body>
+</html>

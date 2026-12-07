@@ -1,15 +1,12 @@
 #!/bin/bash
-# Stops focus! and removes it.
-LABEL="local.focus.agent"
+# Stops focus! and its control panel and removes them, settings included.
 DOMAIN="gui/$(id -u)"
+AGENTS="$HOME/Library/LaunchAgents"
 
-launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-rm -f "$HOME/Library/LaunchAgents/$LABEL.plist"
+for LABEL in local.focus.panel local.focus.agent com.shortscloser.agent; do
+  launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+  rm -f "$AGENTS/$LABEL.plist"
+done
 rm -rf "$HOME/Library/Application Support/focus!"
-
-# Also remove the earlier version, which was called Shorts Closer.
-launchctl bootout "$DOMAIN/com.shortscloser.agent" 2>/dev/null || true
-rm -f "$HOME/Library/LaunchAgents/com.shortscloser.agent.plist"
 rm -rf "$HOME/Library/Application Support/ShortsCloser"
-
 echo "focus! has been removed."

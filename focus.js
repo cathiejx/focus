@@ -1,16 +1,27 @@
 // focus! for Mac (JavaScript for Automation).
-// Every second, looks at the open tabs in every running browser and:
-//  - closes any tab on YouTube Shorts or on a site in BLOCKED_SITES right away;
-//  - closes the tabs of a site in LIMITED_SITES when it goes over its time
-//    limit for one sitting, or for the day (then it stays blocked until
-//    midnight);
-//  - quits an app in BLOCKED_APPS as soon as it is opened;
-//  - quits an app in LIMITED_APPS when it goes over its time limit for one
-//    sitting, or for the day (then it is quit whenever opened until midnight).
-// It closes things quietly, without notifications.
-// Normal YouTube videos (youtube.com/watch?v=...) are left alone.
+//
+// Every second this looks at the open tabs in every running browser, and at
+// which apps are running, and applies the rules in config.json. The rules are
+// edited in the control panel (http://localhost:47600), not in this file.
+//
+// A rule is about some websites or one app, and is one of:
+//   block  - closed as soon as it is opened
+//   limit  - allowed for so many minutes per sitting and/or per day
+//   off    - kept in the list but not applied
+// A rule can also carry a temporary pass: fully unblocked until a set time,
+// or allowed for a number of minutes of use until a set time.
+// Focus mode closes every website that isn't on its allowed list.
+// Things are closed quietly unless notifications are turned on.
 
 ObjC.import('Foundation');
+
+const VERSION = 2;
+
+const DIR = ObjC.unwrap($.NSHomeDirectory()) + '/Library/Application Support/focus!/';
+const CONFIG_FILE = DIR + 'config.json';
+const CONFIG_BACKUP_FILE = DIR + 'config.backup.json';
+const USAGE_FILE = DIR + 'usage.json';
+const STATUS_FILE = DIR + 'status.json';
 
 const BROWSERS = [
   'com.apple.Safari',
@@ -25,178 +36,195 @@ const BROWSERS = [
   'company.thebrowser.Browser', // Arc
 ];
 
-// Whole sites to close right away, including any of their subdomains.
-const BLOCKED_SITES = [
-  'instagram.com',
-  'gauntle.com',
-  'tetr.io',
-  'tetris.com',
-  'setwithforks.com',
-  'mahjongsoul.game.yo-star.com', // Mahjong Soul (global)
-  'mahjongsoul.com',              // Mahjong Soul (Japanese site and server)
-  'discord.com',
-  'discord.gg',                   // Discord invite links
-];
+// The control panel itself is never closed, even in focus mode.
+const PANEL_HOSTS = ['localhost', '127.0.0.1'];
 
-// Desktop apps to quit as soon as they are opened.
-const BLOCKED_APPS = {
-  Signal: { bundleId: 'org.whispersystems.signal-desktop', process: 'Signal' },
-};
-
-// Desktop apps with time limits. Time counts while the app is open (running).
-// perSessionMinutes: quit after this long in one sitting (quitting it for less
-// than GRACE_SECONDS doesn't end the sitting). perDayMinutes: once used up,
-// quit whenever it is opened, until midnight.
-const LIMITED_APPS = {
-  Messages: { bundleId: 'com.apple.MobileSMS', process: 'Messages', perSessionMinutes: 3, perDayMinutes: 20 },
-};
-
-// Temporary changes to an app's limits, each until a set time (milliseconds
-// since 1970). perSessionMinutes 0 means no sitting limit.
-// Example: Messages: { until: 1796446800000, perSessionMinutes: 0, perDayMinutes: 40 },
-const APP_LIMIT_CHANGES = {
-  Messages: { until: 1796706000000, perSessionMinutes: 0, perDayMinutes: 24 * 60 }, // no limits until midnight starting Tue Dec 8 (New York time)
-};
-
-function currentAppLimits(name, now) {
-  const change = APP_LIMIT_CHANGES[name];
-  if (change && change.until > now) return change;
-  return LIMITED_APPS[name];
-}
-
-// Apps from BLOCKED_APPS that are allowed until a set time (milliseconds
-// since 1970). After that time they are quit again whenever they're open.
-// Example: Messages: 1795755600000,
-const APPS_ALLOWED_UNTIL = {
-};
-
-// Apps from BLOCKED_APPS allowed for some minutes of use (time while open)
-// until a set time. Once the minutes are used up, they are quit again
-// whenever they're open. Example: Messages: { until: 1796101200000, minutes: 10 },
-const APP_MINUTES_ALLOWED = {
-};
-
-// Sites from BLOCKED_SITES that are allowed again until a set time
-// (milliseconds since 1970). After that time they are blocked again.
-// Example: 'gauntle.com': 1795289216514,
-const PAUSED_UNTIL = {
-  'discord.com': 1796706000000, // midnight starting Tue Dec 8 (New York time)
-  'discord.gg': 1796706000000,
-};
-
-function isPaused(site) {
-  return (PAUSED_UNTIL[site] || 0) > Date.now();
-}
-
-// Sites with time limits. Time counts only while the site is open in a tab
-// (any browser, any number of tabs).
-//  perSessionMinutes: its tabs are closed after this long in one sitting.
-//    Closing it for less than GRACE_SECONDS doesn't end the sitting.
-//  perDayMinutes: once used up, it is closed whenever it is opened, until
-//    midnight (local time), when every site starts the day fresh.
-const LIMITED_SITES = {
-  Amazon: { sites: ['amazon.com'], perSessionMinutes: 2, perDayMinutes: 10 },
-  RNGdle: { sites: ['rngdle.com'], perDayMinutes: 1 },
-  Gmail: { sites: ['mail.google.com', 'gmail.com'], perSessionMinutes: 3, perDayMinutes: 15 },
-  Outlook: {
-    sites: ['outlook.com', 'outlook.live.com', 'outlook.office.com', 'outlook.office365.com', 'outlook.cloud.microsoft'],
-    perSessionMinutes: 3,
-    perDayMinutes: 15,
-  },
-};
-
-// Sites from LIMITED_SITES that share one daily limit. Time when more than one
-// of them is open at once counts only once.
-// Example: 'Substack + Amazon': { members: ['Substack', 'Amazon'], perDayMinutes: 10 },
-const SHARED_DAILY_LIMITS = {
-};
-
+// If a limited site or app is closed for less than this, the sitting goes on.
 const GRACE_SECONDS = 60;
 // Most time one check can add, so time while the Mac is asleep isn't counted.
 const MAX_TICK_SECONDS = 5;
 // If an app is still open this long after being asked to quit, it is forced to.
 const FORCE_QUIT_SECONDS = 30;
+const SAVE_EVERY_SECONDS = 5;
+const STATUS_EVERY_SECONDS = 2;
+const STATUS_HEARTBEAT_SECONDS = 10;
+
+// ---------------------------------------------------------------- files
+
+function readFile(path) {
+  try {
+    const text = ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(path, $.NSUTF8StringEncoding, null));
+    return typeof text === 'string' ? text : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function writeFile(path, text) {
+  try {
+    $(text).writeToFileAtomicallyEncodingError(path, true, $.NSUTF8StringEncoding, null);
+  } catch (e) {}
+}
+
+// ---------------------------------------------------------------- addresses
 
 function parseUrl(url) {
   if (!url) return null;
   const m = String(url).match(/^https?:\/\/(?:[^\/?#@]*@)?([^\/?#:]+)(?::\d+)?(\/[^?#]*)?/i);
   if (!m) return null;
-  return { host: m[1].toLowerCase().replace(/\.$/, ''), path: m[2] || '/' };
+  return { host: m[1].toLowerCase().replace(/\.$/, ''), path: (m[2] || '/').toLowerCase() };
+}
+
+// "example.com" or "example.com/some/path" -> { host, path } ('' = any path).
+function parsePattern(text) {
+  if (typeof text !== 'string') return null;
+  let s = text.trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/[?#].*$/, '');
+  const slash = s.indexOf('/');
+  let host = slash < 0 ? s : s.slice(0, slash);
+  let path = slash < 0 ? '' : s.slice(slash).replace(/\/+$/, '');
+  host = host.replace(/^[^@]*@/, '').replace(/:\d+$/, '').replace(/\.$/, '');
+  if (!host || /[^a-z0-9.\-_]/.test(host) || host.indexOf('.') < 0) return null;
+  return { host: host, path: path };
 }
 
 function onSite(host, site) {
   return host === site || host.endsWith('.' + site);
 }
 
-// Focus mode: for a while, close every website except the sites that were
-// open when it started, plus FOCUS_ALWAYS_ALLOWED. It starts at the first
-// check after it's installed (if that's before startBy) and lasts `minutes`.
-// Set to null to turn it off.
-const FOCUS_MODE = { id: '2026-12-07 16:17', minutes: 60, startBy: 1796680083178 };
-const FOCUS_ALWAYS_ALLOWED = [
-  'claude.ai', 'claude.com',                    // Claude
-  'google.com',                                 // Google search (www.google.com)
-  'accounts.google.com', 'login.microsoftonline.com', 'login.live.com', // sign-in pages
-];
-
-function plainHost(host) {
-  return host.replace(/^www\./, '');
+// The pattern's site and all of its subdomains; with a path, only addresses
+// under that path ("youtube.com/shorts" matches /shorts and /shorts/abc).
+function matches(u, p) {
+  if (!onSite(u.host, p.host)) return false;
+  if (!p.path) return true;
+  return u.path === p.path || u.path.indexOf(p.path + '/') === 0;
 }
 
-function focusAllows(url, focus) {
-  const u = parseUrl(url);
-  if (!u) return true; // not a web page (new tab, settings, files)
-  const host = plainHost(u.host);
-  if (focus.hosts.indexOf(host) >= 0) return true;
-  if (FOCUS_ALWAYS_ALLOWED.some((site) => site === 'google.com' ? host === 'google.com' : onSite(host, site))) return true;
-  return false;
+function isPanel(u) {
+  return PANEL_HOSTS.indexOf(u.host) >= 0;
 }
 
-function shouldClose(url) {
-  const u = parseUrl(url);
-  if (!u) return false;
-  if (BLOCKED_SITES.some((site) => onSite(u.host, site) && !isPaused(site))) return true;
-  if (onSite(u.host, 'youtube.com') && /^\/shorts(\/|$)/i.test(u.path)) return true;
-  return false;
+// ---------------------------------------------------------------- config
+
+function num(x, fallback) {
+  return typeof x === 'number' && isFinite(x) ? x : fallback;
 }
 
-// Sites from LIMITED_SITES whose limits are off until a set time (milliseconds
-// since 1970). Until then they are treated like any other site: not timed,
-// not closed, and their time doesn't count toward a shared daily limit.
-// Example: Substack: 1795755600000,
-const LIMITS_OFF_UNTIL = {
-};
-
-// Temporary changes to a site's limits, each until a set time (milliseconds
-// since 1970). perSessionMinutes 0 means no sitting limit. ownDailyLimit:
-// counted on its own instead of in a shared daily limit.
-// Example: Amazon: { until: 1795928400000, perSessionMinutes: 0, perDayMinutes: 60, ownDailyLimit: true },
-const LIMIT_CHANGES = {
-};
-
-function currentLimits(name) {
-  const change = LIMIT_CHANGES[name];
-  if (change && change.until > Date.now()) return change;
-  return LIMITED_SITES[name];
+function minutesToMs(x) {
+  const n = num(x, 0);
+  return n > 0 ? Math.round(n * 60 * 1000) : 0;
 }
 
-function limitsOff(name) {
-  return (LIMITS_OFF_UNTIL[name] || 0) > Date.now();
-}
-
-function limitedGroupFor(url) {
-  const u = parseUrl(url);
-  if (!u) return null;
-  for (const name in LIMITED_SITES) {
-    if (LIMITED_SITES[name].sites.some((site) => onSite(u.host, site))) {
-      return limitsOff(name) ? null : name;
-    }
+function normalizePass(p) {
+  if (!p || typeof p !== 'object') return null;
+  const until = num(p.until, 0);
+  if (!until) return null;
+  if (p.kind === 'open') return { id: String(p.id || until), kind: 'open', until: until };
+  if (p.kind === 'budget') {
+    const ms = minutesToMs(p.minutes);
+    if (!ms) return null;
+    return { id: String(p.id || until), kind: 'budget', until: until, budgetMs: ms };
   }
   return null;
 }
 
+// Turns whatever is in config.json into a clean set of rules. Anything it
+// can't understand is left out rather than guessed at.
+function normalizeConfig(raw) {
+  const config = { rules: [], focus: null, notify: false };
+  if (!raw || typeof raw !== 'object') return config;
+  const seen = {};
+  const rules = Array.isArray(raw.rules) ? raw.rules : [];
+  for (let i = 0; i < rules.length; i++) {
+    const r = rules[i];
+    if (!r || typeof r !== 'object') continue;
+    const id = typeof r.id === 'string' ? r.id.replace(/[^A-Za-z0-9_\-]/g, '') : '';
+    if (!id || seen[id]) continue;
+    const rule = {
+      id: id,
+      kind: r.kind === 'app' ? 'app' : 'site',
+      mode: r.mode === 'limit' ? 'limit' : (r.mode === 'off' ? 'off' : 'block'),
+      perSessionMs: minutesToMs(r.perSessionMinutes),
+      perDayMs: minutesToMs(r.perDayMinutes),
+      sittingPerSite: r.sittingPer === 'site',
+      activeUntil: num(r.activeUntil, 0),
+      pass: normalizePass(r.pass),
+    };
+    if (rule.kind === 'site') {
+      rule.sites = [];
+      const sites = Array.isArray(r.sites) ? r.sites : [];
+      for (let j = 0; j < sites.length; j++) {
+        const p = parsePattern(sites[j]);
+        if (p && PANEL_HOSTS.indexOf(p.host) < 0) rule.sites.push(p);
+      }
+      if (!rule.sites.length) continue;
+    } else {
+      rule.bundleId = typeof r.bundleId === 'string' ? r.bundleId : '';
+      rule.process = typeof r.process === 'string' ? r.process : '';
+      rule.appPath = typeof r.appPath === 'string' ? r.appPath.replace(/\/+$/, '') : '';
+      if (!rule.bundleId || (!rule.process && !rule.appPath)) continue;
+    }
+    seen[id] = true;
+    config.rules.push(rule);
+  }
+  const f = raw.focus;
+  if (f && typeof f === 'object' && num(f.endsAt, 0)) {
+    const allowed = [];
+    const list = Array.isArray(f.allowed) ? f.allowed : [];
+    for (let i = 0; i < list.length; i++) {
+      const p = parsePattern(list[i]);
+      if (p) allowed.push(p);
+    }
+    config.focus = { endsAt: f.endsAt, allowed: allowed };
+  }
+  config.notify = !!(raw.settings && raw.settings.notify);
+  return config;
+}
+
+function parseConfigText(text) {
+  if (!text) return null;
+  try {
+    const raw = JSON.parse(text);
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.rules)) return null;
+    return normalizeConfig(raw);
+  } catch (e) {
+    return null;
+  }
+}
+
+// Re-reads config.json when it has changed. If the file is missing or broken,
+// the last good rules stay in force (or the backup copy, at startup).
+const loaded = { text: null, config: null, ok: false };
+
+function currentConfig() {
+  const text = readFile(CONFIG_FILE);
+  if (text !== null && text === loaded.text && loaded.config) return loaded.config;
+  const parsed = parseConfigText(text);
+  if (parsed) {
+    loaded.text = text;
+    loaded.config = parsed;
+    loaded.ok = true;
+    return parsed;
+  }
+  loaded.ok = false;
+  if (!loaded.config) {
+    loaded.config = parseConfigText(readFile(CONFIG_BACKUP_FILE)) || normalizeConfig(null);
+  }
+  return loaded.config;
+}
+
+// ---------------------------------------------------------------- browsers and apps
+
 const me = Application.currentApplication();
 me.includeStandardAdditions = true;
+
+// Shows "focus" in bold with a blank line under it. The text under the title
+// is U+2800, which looks blank; a truly empty one makes macOS show "Script
+// Editor" as the title instead.
+function notify() {
+  try {
+    me.displayNotification('\u2800', { withTitle: 'focus' });
+  } catch (e) {}
+}
 
 const apps = {};
 function getApp(id) {
@@ -204,6 +232,12 @@ function getApp(id) {
     try { apps[id] = Application(id); } catch (e) { apps[id] = null; } // not installed
   }
   return apps[id];
+}
+
+function appIsRunning(bundleId) {
+  const app = getApp(bundleId);
+  if (!app) return false;
+  try { return app.running(); } catch (e) { return false; }
 }
 
 // Goes through every tab of every running browser, last to first so closing a
@@ -233,37 +267,99 @@ function forEachTab(visit) {
   return closed;
 }
 
+function quoted(s) {
+  return "'" + String(s).replace(/'/g, "'\\''") + "'";
+}
+
+function regexEscaped(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// Quits an app: asks it to quit normally (like Cmd-Q), or forces it.
+// Finds it by where its program lives when that is known (so two apps whose
+// programs share a name can't be mixed up), otherwise by its process name.
+function quitApp(rule, force) {
+  const signal = force ? '-KILL ' : '';
+  let cmd;
+  if (rule.appPath) {
+    // e.g. "/Discord\.app/Contents/MacOS/": the app's own program, wherever
+    // the app is kept, and not the helper programs nested inside it.
+    const bundle = rule.appPath.slice(rule.appPath.lastIndexOf('/') + 1);
+    cmd = '/usr/bin/pkill ' + signal + '-f ' + quoted('/' + regexEscaped(bundle) + '/Contents/MacOS/');
+  } else {
+    cmd = '/usr/bin/pkill ' + signal + '-x ' + quoted(rule.process);
+  }
+  try {
+    me.doShellScript(cmd);
+  } catch (e) {
+    // Already gone.
+  }
+}
+
+// ---------------------------------------------------------------- rules
+
 // The local date, e.g. "2026-11-22". Daily limits reset when it changes.
 function dayKey(ms) {
   const d = new Date(ms);
   return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
 }
 
-// Where a site's daily time is counted: its own name, or the shared limit it's in.
-function dailyBucket(name) {
-  const limits = currentLimits(name);
-  if (!limits.ownDailyLimit) {
-    for (const shared in SHARED_DAILY_LIMITS) {
-      const limit = SHARED_DAILY_LIMITS[shared];
-      if (limit.members.indexOf(name) >= 0) return { key: shared, minutes: limit.perDayMinutes };
-    }
+// What a rule asks for right now:
+//   ignore - leave it alone        block  - close it
+//   budget - open, counting minutes against its pass
+//   limit  - open, counting minutes against its sitting and daily limits
+function verdict(rule, state, now) {
+  const pass = rule.pass && rule.pass.until > now ? rule.pass : null;
+  if (pass && pass.kind === 'open') return 'ignore';
+  if (pass && pass.kind === 'budget') {
+    return (state.passUsed[pass.id] || 0) >= pass.budgetMs ? 'block' : 'budget';
   }
-  return { key: name, minutes: limits.perDayMinutes };
+  if (rule.mode === 'off') return 'ignore';
+  if (rule.activeUntil && rule.activeUntil <= now) return 'ignore'; // a temporary rule that has ended
+  if (rule.mode === 'block') return 'block';
+  if (rule.perDayMs && (state.used[rule.id] || 0) >= rule.perDayMs) return 'block'; // used up today
+  return 'limit';
 }
 
-function usedUpToday(state, name) {
-  const bucket = dailyBucket(name);
-  if (!bucket.minutes) return false; // no daily limit
-  return (state.used[bucket.key] || 0) >= bucket.minutes * 60 * 1000;
+function siteIndex(rule, u) {
+  for (let i = 0; i < rule.sites.length; i++) {
+    if (matches(u, rule.sites[i])) return i;
+  }
+  return -1;
+}
+
+// Sitting timers are kept per rule, or per site when the rule says each site
+// gets its own.
+function sessionKey(rule, index) {
+  return rule.sittingPerSite ? rule.id + '|' + index : rule.id;
+}
+
+// When each app was last asked to quit (not saved across restarts).
+const quitting = {};
+
+function askToQuit(rule, now) {
+  const q = quitting[rule.id];
+  if (!q) {
+    quitApp(rule, false);
+    quitting[rule.id] = { at: now };
+    return 1;
+  }
+  if (now - q.at > FORCE_QUIT_SECONDS * 1000) {
+    quitApp(rule, true);
+    q.at = now;
+  }
+  return 0;
 }
 
 // state = {
 //   day: the date the "used" numbers are for,
-//   used: { name: milliseconds open today },
-//   sessions: { name: { used: milliseconds open this sitting, lastSeen } },
+//   used: { ruleId: milliseconds open today },
+//   sessions: { key: { used: milliseconds open this sitting, lastSeen } },
+//   passUsed: { passId: milliseconds used of a minutes pass },
 //   lastTick: time of the previous check,
 // }
-function checkOnce(state) {
+// Returns a summary of what it saw, for the control panel.
+function checkOnce(state, config) {
   const now = Date.now();
   const today = dayKey(now);
   if (state.day !== today) {
@@ -273,201 +369,183 @@ function checkOnce(state) {
   const tick = state.lastTick ? Math.min(Math.max(now - state.lastTick, 0), MAX_TICK_SECONDS * 1000) : 0;
   state.lastTick = now;
 
-  // Start focus mode, noting the sites of every tab open right now.
-  if (FOCUS_MODE && (!state.focus || state.focus.id !== FOCUS_MODE.id) && now <= FOCUS_MODE.startBy) {
-    const hosts = [];
-    forEachTab((url) => {
-      const u = parseUrl(url);
-      if (u && hosts.indexOf(plainHost(u.host)) < 0) hosts.push(plainHost(u.host));
-      return false;
-    });
-    state.focus = { id: FOCUS_MODE.id, startedAt: now, endsAt: now + FOCUS_MODE.minutes * 60 * 1000, hosts: hosts };
+  const focusOn = !!(config.focus && config.focus.endsAt > now);
+  const siteRules = [];
+  const appRules = [];
+  const verdicts = {};
+  for (const rule of config.rules) {
+    verdicts[rule.id] = verdict(rule, state, now);
+    (rule.kind === 'app' ? appRules : siteRules).push(rule);
   }
-  const focusOn = FOCUS_MODE && state.focus && state.focus.id === FOCUS_MODE.id && now < state.focus.endsAt;
 
-  const openNow = {};
+  // Sittings that have been closed long enough are over.
+  for (const key in state.sessions) {
+    if (now - state.sessions[key].lastSeen > GRACE_SECONDS * 1000) delete state.sessions[key];
+  }
+
+  // First look at every tab: close what is blocked, note what is open.
+  const openHosts = {};
+  const openRules = {};     // ruleId -> true, for budget and limit rules seen open
+  const openSessions = {};  // session key -> { rule, index }
   let closed = forEachTab((url) => {
-    if (shouldClose(url)) return true;
-    if (focusOn && !focusAllows(url, state.focus)) return true;
-    const name = limitedGroupFor(url);
-    if (!name) return false;
-    if (usedUpToday(state, name)) return true; // no time left today
-    openNow[name] = true;
-    return false;
+    const u = parseUrl(url);
+    if (!u || isPanel(u)) return false;
+    openHosts[u.host] = true;
+    if (focusOn && !config.focus.allowed.some((p) => matches(u, p))) return true;
+    let close = false;
+    for (const rule of siteRules) {
+      const v = verdicts[rule.id];
+      if (v === 'ignore') continue;
+      const index = siteIndex(rule, u);
+      if (index < 0) continue;
+      if (v === 'block') { close = true; continue; }
+      openRules[rule.id] = true;
+      if (v === 'limit') openSessions[sessionKey(rule, index)] = { rule: rule, index: index };
+    }
+    return close;
   });
 
-  const countedThisCheck = {};
-  for (const name in LIMITED_SITES) {
-    const limits = currentLimits(name);
-    const bucket = dailyBucket(name).key;
-    let session = state.sessions[name];
-    if (session && now - session.lastSeen > GRACE_SECONDS * 1000) {
-      delete state.sessions[name]; // closed long enough: that sitting is over
-      session = null;
-    }
-    if (!openNow[name]) continue;
-
-    if (!session) {
-      session = state.sessions[name] = { used: 0, lastSeen: now };
-    } else {
-      session.used += tick;
-      if (!countedThisCheck[bucket]) { // shared time counts once per check
-        state.used[bucket] = (state.used[bucket] || 0) + tick;
-        countedThisCheck[bucket] = true;
-      }
-      session.lastSeen = now;
-    }
-
-    const sessionOver = limits.perSessionMinutes &&
-      session.used >= limits.perSessionMinutes * 60 * 1000;
-    if (usedUpToday(state, name)) {
-      // Out of time for today: close every site that shares this daily limit.
-      closed += forEachTab((url) => {
-        const other = limitedGroupFor(url);
-        return other !== null && dailyBucket(other).key === bucket;
-      });
-      for (const other in LIMITED_SITES) {
-        if (dailyBucket(other).key === bucket) delete state.sessions[other];
-      }
-    } else if (sessionOver) {
-      closed += forEachTab((url) => limitedGroupFor(url) === name);
-      delete state.sessions[name];
-    }
-  }
-
-  closed += quitBlockedApps(now, state, tick);
-  closed += checkLimitedApps(now, state, tick);
-  return closed;
-}
-
-// When each blocked app was last asked to quit (not saved across restarts).
-const quitting = {};
-
-// Quits any blocked app that is open. Asks it to quit normally first, and
-// forces it if it is still open FORCE_QUIT_SECONDS later. Returns how many
-// apps it newly asked to quit.
-function quitBlockedApps(now, state, tick) {
-  let asked = 0;
-  for (const name in BLOCKED_APPS) {
-    const info = BLOCKED_APPS[name];
-    if ((APPS_ALLOWED_UNTIL[name] || 0) > now || !appIsRunning(info.bundleId)) {
-      delete quitting[name];
+  // Then count time for what is open, and note anything that has run out.
+  const toClose = []; // { rule, index } (index -1 = all of the rule's sites)
+  for (const rule of siteRules) {
+    if (!openRules[rule.id]) continue;
+    if (verdicts[rule.id] === 'budget') {
+      const pass = rule.pass;
+      state.passUsed[pass.id] = (state.passUsed[pass.id] || 0) + tick;
+      if (state.passUsed[pass.id] >= pass.budgetMs) toClose.push({ rule: rule, index: -1 });
       continue;
     }
-    const allowance = APP_MINUTES_ALLOWED[name];
-    if (allowance && allowance.until > now) {
-      const key = 'app:' + name;
-      const limit = allowance.minutes * 60 * 1000;
-      if ((state.used[key] || 0) < limit) {
-        state.used[key] = (state.used[key] || 0) + tick;
-        if (state.used[key] < limit) {
-          delete quitting[name]; // still has minutes left today
-          continue;
-        }
-      }
-    }
-    const q = quitting[name];
-    if (!q) {
-      quitApp(info.process, false);
-      quitting[name] = { at: now, forced: false };
-      asked++;
-    } else if (!q.forced && now - q.at > FORCE_QUIT_SECONDS * 1000) {
-      quitApp(info.process, true);
-      q.forced = true;
-    }
-  }
-  return asked;
-}
-
-// Counts time for apps in LIMITED_APPS and quits them when they go over a limit.
-// Returns how many apps it newly asked to quit.
-function checkLimitedApps(now, state, tick) {
-  let asked = 0;
-  for (const name in LIMITED_APPS) {
-    const info = LIMITED_APPS[name];
-    const limits = currentAppLimits(name, now);
-    let session = state.sessions[name];
-    if (session && now - session.lastSeen > GRACE_SECONDS * 1000) {
-      delete state.sessions[name]; // quit long enough: that sitting is over
-      session = null;
-    }
-    if (!appIsRunning(info.bundleId)) {
-      delete quitting[name];
-      continue;
-    }
-    const dayLimit = limits.perDayMinutes * 60 * 1000;
-    if (!quitting[name] && (state.used[name] || 0) < dayLimit) {
+    // A limited rule.
+    let counted = false;
+    const mine = [];
+    for (const key in openSessions) {
+      if (openSessions[key].rule !== rule) continue;
+      mine.push(key);
+      const session = state.sessions[key];
       if (!session) {
-        session = state.sessions[name] = { used: 0, lastSeen: now };
+        state.sessions[key] = { used: 0, lastSeen: now };
       } else {
         session.used += tick;
-        state.used[name] = (state.used[name] || 0) + tick;
         session.lastSeen = now;
+        counted = true;
       }
-      const sessionOver = limits.perSessionMinutes > 0 && session.used >= limits.perSessionMinutes * 60 * 1000;
-      if (!sessionOver && (state.used[name] || 0) < dayLimit) continue; // time left
-      delete state.sessions[name];
     }
-    // Over a limit: ask it to quit, and force it if it's still open later.
-    const q = quitting[name];
-    if (!q) {
-      quitApp(info.process, false);
-      quitting[name] = { at: now, forced: false };
-      asked++;
-    } else if (!q.forced && now - q.at > FORCE_QUIT_SECONDS * 1000) {
-      quitApp(info.process, true);
-      q.forced = true;
+    if (counted) state.used[rule.id] = (state.used[rule.id] || 0) + tick; // once, however many sites are open
+    if (rule.perDayMs && (state.used[rule.id] || 0) >= rule.perDayMs) {
+      toClose.push({ rule: rule, index: -1 });
+      for (const key of mine) delete state.sessions[key];
+      continue;
+    }
+    if (!rule.perSessionMs) continue;
+    for (const key of mine) {
+      if (state.sessions[key].used >= rule.perSessionMs) {
+        toClose.push({ rule: rule, index: rule.sittingPerSite ? openSessions[key].index : -1 });
+        delete state.sessions[key];
+      }
     }
   }
-  return asked;
-}
-
-function appIsRunning(bundleId) {
-  const app = getApp(bundleId);
-  if (!app) return false; // not installed
-  try { return app.running(); } catch (e) { return false; }
-}
-
-// Quits an app by its process name. Asks it to quit normally (like Cmd-Q),
-// or forces it if force is true.
-function quitApp(processName, force) {
-  try {
-    me.doShellScript('/usr/bin/pkill ' + (force ? '-KILL ' : '') + '-x ' + quoted(processName));
-  } catch (e) {
-    // Already gone.
+  if (toClose.length) {
+    closed += forEachTab((url) => {
+      const u = parseUrl(url);
+      if (!u || isPanel(u)) return false;
+      for (const c of toClose) {
+        const index = siteIndex(c.rule, u);
+        if (index >= 0 && (c.index < 0 || c.index === index)) return true;
+      }
+      return false;
+    });
   }
+
+  // Apps.
+  const running = {};
+  for (const rule of appRules) {
+    const v = verdicts[rule.id];
+    if (!appIsRunning(rule.bundleId)) {
+      delete quitting[rule.id];
+      continue;
+    }
+    running[rule.id] = true;
+    if (v === 'ignore') {
+      delete quitting[rule.id];
+      continue;
+    }
+    if (v === 'budget') {
+      const pass = rule.pass;
+      state.passUsed[pass.id] = (state.passUsed[pass.id] || 0) + tick;
+      if (state.passUsed[pass.id] < pass.budgetMs) {
+        delete quitting[rule.id];
+        continue;
+      }
+    } else if (v === 'limit' && !quitting[rule.id]) {
+      let session = state.sessions[rule.id];
+      if (!session) {
+        session = state.sessions[rule.id] = { used: 0, lastSeen: now };
+      } else {
+        session.used += tick;
+        session.lastSeen = now;
+        state.used[rule.id] = (state.used[rule.id] || 0) + tick;
+      }
+      const sessionOver = rule.perSessionMs > 0 && session.used >= rule.perSessionMs;
+      const dayOver = rule.perDayMs > 0 && (state.used[rule.id] || 0) >= rule.perDayMs;
+      if (!sessionOver && !dayOver) continue; // time left
+      delete state.sessions[rule.id];
+    }
+    closed += askToQuit(rule, now);
+  }
+
+  // Forget minute passes that no longer exist.
+  const livePasses = {};
+  for (const rule of config.rules) {
+    if (rule.pass) livePasses[rule.pass.id] = true;
+  }
+  for (const id in state.passUsed) {
+    if (!livePasses[id]) delete state.passUsed[id];
+  }
+
+  if (closed > 0 && config.notify) notify();
+
+  // A summary for the control panel.
+  const summary = { day: state.day, version: VERSION, configOk: loaded.ok, focusOn: focusOn, openHosts: Object.keys(openHosts).sort(), rules: {} };
+  for (const rule of config.rules) {
+    let sitting = 0;
+    for (const key in state.sessions) {
+      if (key === rule.id || key.indexOf(rule.id + '|') === 0) sitting = Math.max(sitting, state.sessions[key].used);
+    }
+    summary.rules[rule.id] = {
+      now: verdict(rule, state, now),
+      open: !!(openRules[rule.id] || running[rule.id]),
+      usedToday: state.used[rule.id] || 0,
+      sitting: sitting,
+      passUsed: rule.pass ? (state.passUsed[rule.pass.id] || 0) : 0,
+    };
+  }
+  return summary;
 }
 
-function quoted(s) {
-  return "'" + String(s).replace(/'/g, "'\\''") + "'";
-}
+// ---------------------------------------------------------------- saved state
 
 // Time used is saved every few seconds and when the script restarts each hour,
 // so restarts, reinstalls and reboots don't give back time already used.
-const USAGE_FILE = ObjC.unwrap($.NSHomeDirectory()) + '/Library/Application Support/focus!/usage.json';
-const SAVE_EVERY_SECONDS = 5;
-
 function loadState() {
   let s = {};
   try {
-    const text = ObjC.unwrap($.NSString.stringWithContentsOfFileEncodingError(USAGE_FILE, $.NSUTF8StringEncoding, null));
+    const text = readFile(USAGE_FILE);
     if (text) s = JSON.parse(text) || {};
   } catch (e) {
     s = {};
   }
+  const obj = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? x : {});
   return {
     day: typeof s.day === 'string' ? s.day : '',
-    used: s.used && typeof s.used === 'object' ? s.used : {},
-    sessions: s.sessions && typeof s.sessions === 'object' ? s.sessions : {},
+    used: obj(s.used),
+    sessions: obj(s.sessions),
+    passUsed: obj(s.passUsed),
     lastTick: typeof s.lastTick === 'number' ? s.lastTick : 0,
-    focus: s.focus && typeof s.focus === 'object' && Array.isArray(s.focus.hosts) ? s.focus : null,
   };
 }
 
 function saveState(state) {
-  try {
-    $(JSON.stringify(state)).writeToFileAtomicallyEncodingError(USAGE_FILE, true, $.NSUTF8StringEncoding, null);
-  } catch (e) {}
+  writeFile(USAGE_FILE, JSON.stringify(state));
 }
 
 function run(argv) {
@@ -475,17 +553,38 @@ function run(argv) {
   if (argv && argv[0] === 'test') {
     return 'script loads ok';
   }
+  // "... focus.js check" reads config.json and says what it found.
+  if (argv && argv[0] === 'check') {
+    const c = currentConfig();
+    const count = (kind, mode) => c.rules.filter((r) => r.kind === kind && r.mode === mode).length;
+    return (loaded.ok ? 'config ok: ' : 'CONFIG NOT READABLE, using fallback: ') + c.rules.length + ' rules (' +
+      count('site', 'block') + ' blocked sites, ' + count('site', 'limit') + ' limited sites, ' +
+      count('app', 'block') + ' blocked apps, ' + count('app', 'limit') + ' limited apps); focus mode ' +
+      (c.focus && c.focus.endsAt > Date.now() ? 'ON with ' + c.focus.allowed.length + ' allowed sites' : 'off');
+  }
 
   // Exit after an hour; the launch agent restarts it straight away.
   // This keeps memory use from slowly creeping up over days.
   const state = loadState();
   const started = Date.now();
   let lastSaved = 0;
+  let lastStatusAt = 0;
+  let lastStatusText = '';
   while (Date.now() - started < 60 * 60 * 1000) {
-    checkOnce(state);
-    if (Date.now() - lastSaved >= SAVE_EVERY_SECONDS * 1000) {
+    const summary = checkOnce(state, currentConfig());
+    const now = Date.now();
+    if (now - lastSaved >= SAVE_EVERY_SECONDS * 1000) {
       saveState(state);
-      lastSaved = Date.now();
+      lastSaved = now;
+    }
+    if (now - lastStatusAt >= STATUS_EVERY_SECONDS * 1000) {
+      const text = JSON.stringify(summary);
+      if (text !== lastStatusText || now - lastStatusAt >= STATUS_HEARTBEAT_SECONDS * 1000) {
+        summary.at = now;
+        writeFile(STATUS_FILE, JSON.stringify(summary));
+        lastStatusText = text;
+        lastStatusAt = now;
+      }
     }
     delay(1);
   }
