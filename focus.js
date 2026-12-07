@@ -51,6 +51,19 @@ const LIMITED_APPS = {
   Messages: { bundleId: 'com.apple.MobileSMS', process: 'Messages', perSessionMinutes: 3, perDayMinutes: 20 },
 };
 
+// Temporary changes to an app's limits, each until a set time (milliseconds
+// since 1970). perSessionMinutes 0 means no sitting limit.
+// Example: Messages: { until: 1796446800000, perSessionMinutes: 0, perDayMinutes: 40 },
+const APP_LIMIT_CHANGES = {
+  Messages: { until: 1796706000000, perSessionMinutes: 0, perDayMinutes: 24 * 60 }, // no limits until midnight starting Tue Dec 8 (New York time)
+};
+
+function currentAppLimits(name, now) {
+  const change = APP_LIMIT_CHANGES[name];
+  if (change && change.until > now) return change;
+  return LIMITED_APPS[name];
+}
+
 // Apps from BLOCKED_APPS that are allowed until a set time (milliseconds
 // since 1970). After that time they are quit again whenever they're open.
 // Example: Messages: 1795755600000,
@@ -67,6 +80,8 @@ const APP_MINUTES_ALLOWED = {
 // (milliseconds since 1970). After that time they are blocked again.
 // Example: 'gauntle.com': 1795289216514,
 const PAUSED_UNTIL = {
+  'discord.com': 1796706000000, // midnight starting Tue Dec 8 (New York time)
+  'discord.gg': 1796706000000,
 };
 
 function isPaused(site) {
@@ -80,8 +95,7 @@ function isPaused(site) {
 //  perDayMinutes: once used up, it is closed whenever it is opened, until
 //    midnight (local time), when every site starts the day fresh.
 const LIMITED_SITES = {
-  Substack: { sites: ['substack.com'], perSessionMinutes: 2 }, // daily: shared, below
-  Amazon: { sites: ['amazon.com'], perSessionMinutes: 2 },     // daily: shared, below
+  Amazon: { sites: ['amazon.com'], perSessionMinutes: 2, perDayMinutes: 10 },
   RNGdle: { sites: ['rngdle.com'], perDayMinutes: 1 },
   Gmail: { sites: ['mail.google.com', 'gmail.com'], perSessionMinutes: 3, perDayMinutes: 15 },
   Outlook: {
@@ -93,8 +107,8 @@ const LIMITED_SITES = {
 
 // Sites from LIMITED_SITES that share one daily limit. Time when more than one
 // of them is open at once counts only once.
+// Example: 'Substack + Amazon': { members: ['Substack', 'Amazon'], perDayMinutes: 10 },
 const SHARED_DAILY_LIMITS = {
-  'Substack + Amazon': { members: ['Substack', 'Amazon'], perDayMinutes: 10 },
 };
 
 const GRACE_SECONDS = 60;
@@ -112,6 +126,30 @@ function parseUrl(url) {
 
 function onSite(host, site) {
   return host === site || host.endsWith('.' + site);
+}
+
+// Focus mode: for a while, close every website except the sites that were
+// open when it started, plus FOCUS_ALWAYS_ALLOWED. It starts at the first
+// check after it's installed (if that's before startBy) and lasts `minutes`.
+// Set to null to turn it off.
+const FOCUS_MODE = { id: '2026-12-07 16:17', minutes: 60, startBy: 1796680083178 };
+const FOCUS_ALWAYS_ALLOWED = [
+  'claude.ai', 'claude.com',                    // Claude
+  'google.com',                                 // Google search (www.google.com)
+  'accounts.google.com', 'login.microsoftonline.com', 'login.live.com', // sign-in pages
+];
+
+function plainHost(host) {
+  return host.replace(/^www\./, '');
+}
+
+function focusAllows(url, focus) {
+  const u = parseUrl(url);
+  if (!u) return true; // not a web page (new tab, settings, files)
+  const host = plainHost(u.host);
+  if (focus.hosts.indexOf(host) >= 0) return true;
+  if (FOCUS_ALWAYS_ALLOWED.some((site) => site === 'google.com' ? host === 'google.com' : onSite(host, site))) return true;
+  return false;
 }
 
 function shouldClose(url) {
@@ -235,9 +273,22 @@ function checkOnce(state) {
   const tick = state.lastTick ? Math.min(Math.max(now - state.lastTick, 0), MAX_TICK_SECONDS * 1000) : 0;
   state.lastTick = now;
 
+  // Start focus mode, noting the sites of every tab open right now.
+  if (FOCUS_MODE && (!state.focus || state.focus.id !== FOCUS_MODE.id) && now <= FOCUS_MODE.startBy) {
+    const hosts = [];
+    forEachTab((url) => {
+      const u = parseUrl(url);
+      if (u && hosts.indexOf(plainHost(u.host)) < 0) hosts.push(plainHost(u.host));
+      return false;
+    });
+    state.focus = { id: FOCUS_MODE.id, startedAt: now, endsAt: now + FOCUS_MODE.minutes * 60 * 1000, hosts: hosts };
+  }
+  const focusOn = FOCUS_MODE && state.focus && state.focus.id === FOCUS_MODE.id && now < state.focus.endsAt;
+
   const openNow = {};
   let closed = forEachTab((url) => {
     if (shouldClose(url)) return true;
+    if (focusOn && !focusAllows(url, state.focus)) return true;
     const name = limitedGroupFor(url);
     if (!name) return false;
     if (usedUpToday(state, name)) return true; // no time left today
@@ -334,6 +385,7 @@ function checkLimitedApps(now, state, tick) {
   let asked = 0;
   for (const name in LIMITED_APPS) {
     const info = LIMITED_APPS[name];
+    const limits = currentAppLimits(name, now);
     let session = state.sessions[name];
     if (session && now - session.lastSeen > GRACE_SECONDS * 1000) {
       delete state.sessions[name]; // quit long enough: that sitting is over
@@ -343,7 +395,7 @@ function checkLimitedApps(now, state, tick) {
       delete quitting[name];
       continue;
     }
-    const dayLimit = info.perDayMinutes * 60 * 1000;
+    const dayLimit = limits.perDayMinutes * 60 * 1000;
     if (!quitting[name] && (state.used[name] || 0) < dayLimit) {
       if (!session) {
         session = state.sessions[name] = { used: 0, lastSeen: now };
@@ -352,7 +404,7 @@ function checkLimitedApps(now, state, tick) {
         state.used[name] = (state.used[name] || 0) + tick;
         session.lastSeen = now;
       }
-      const sessionOver = session.used >= info.perSessionMinutes * 60 * 1000;
+      const sessionOver = limits.perSessionMinutes > 0 && session.used >= limits.perSessionMinutes * 60 * 1000;
       if (!sessionOver && (state.used[name] || 0) < dayLimit) continue; // time left
       delete state.sessions[name];
     }
@@ -408,6 +460,7 @@ function loadState() {
     used: s.used && typeof s.used === 'object' ? s.used : {},
     sessions: s.sessions && typeof s.sessions === 'object' ? s.sessions : {},
     lastTick: typeof s.lastTick === 'number' ? s.lastTick : 0,
+    focus: s.focus && typeof s.focus === 'object' && Array.isArray(s.focus.hosts) ? s.focus : null,
   };
 }
 
