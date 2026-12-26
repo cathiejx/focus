@@ -1,0 +1,8 @@
+# Written by the installer each time it runs
+install-log.txt
+
+# macOS
+.DS_Store
+
+# Test leftovers
+node_modules/
