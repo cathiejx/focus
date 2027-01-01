@@ -404,7 +404,7 @@ async function save(change, ticket) {
   const next = JSON.parse(JSON.stringify(config));
   change(next);
   saving = true;
-  let blockedRule = null;
+  let needs = null;
   try {
     const res = await fetch('/api/config', {
       method: 'POST',
@@ -413,7 +413,7 @@ async function save(change, ticket) {
     });
     const data = await res.json();
     if (res.status === 403 && data.error === 'reload') { location.reload(); return false; }
-    if (res.status === 403 && data.error === 'challenge' && !ticket) blockedRule = data.rule;
+    if (res.status === 403 && data.error === 'challenge' && !ticket) needs = data;
     else if (!res.ok) throw new Error(data.error === 'challenge' ? 'the settings changed meanwhile' : (data.error || 'not saved'));
     else {
       config = data.config;
@@ -426,8 +426,11 @@ async function save(change, ticket) {
   } finally {
     saving = false;
   }
-  const rule = config.rules.find((r) => r.id === blockedRule);
-  const answer = await typePhrase('edit', blockedRule, 'Loosen ' + (rule ? rule.name : 'this rule'), 'This change makes the rule less strict for good.');
+  const rule = config.rules.find((r) => r.id === needs.rule);
+  const name = rule ? rule.name : 'this rule';
+  const answer = await (needs.action === 'remove'
+    ? typePhrase('remove', needs.rule, 'Remove a limit on ' + name, 'This ends a limit entirely, with no end date.')
+    : typePhrase('edit', needs.rule, 'Loosen ' + name, 'This change makes the rule less strict for good.'));
   return answer ? save(change, answer.ticket) : false;
 }
 
@@ -689,8 +692,16 @@ $('td-input').addEventListener('input', async () => {
   if (res.data.done) { endTyping(Object.assign({ ticket: t.id }, res.data)); return; }
   if (res.ok) t.count = res.data.count;
   $('td-pips').querySelectorAll('.pip').forEach((p, i) => p.classList.toggle('done', i < t.count));
-  $('td-help').textContent = 'Wait a second…';
-  setTimeout(() => { if (typing === t) nextEntry(); }, t.gapMs + 30);
+  const ready = Date.now() + t.gapMs + 30;
+  const wait = () => {
+    if (typing !== t) return;
+    const left = ready - Date.now();
+    if (left <= 0) { nextEntry(); return; }
+    const s = Math.ceil((left - 30) / 1000);
+    $('td-help').textContent = s > 1 ? 'Wait ' + s + ' seconds…' : 'Wait a second…';
+    setTimeout(wait, Math.min(left, 200));
+  };
+  wait();
 });
 $('td-cancel').addEventListener('click', () => endTyping(null));
 $('type-dialog').addEventListener('close', () => endTyping(null)); // Esc

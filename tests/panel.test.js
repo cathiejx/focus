@@ -54,16 +54,17 @@ plistlib.dump({'CFBundleIdentifier':'com.example.veee','CFBundleExecutable':'Vee
     const text = async (name) => row(name).locator('.state').textContent();
     const closed = (id) => page.waitForSelector('#' + id + ':not([open])', { state: 'attached' });
     // Types the phrase the dialog asks for, five times, waiting for the box each time.
-    const typeIt = async (phrase) => {
+    const typeIt = async (phrase, times = 5) => {
       await page.waitForSelector('#type-dialog[open]');
       if ((await page.textContent('#td-phrase')) !== phrase) throw new Error('asked for ' + await page.textContent('#td-phrase') + ', expected ' + phrase);
-      for (let i = 1; i <= 5; i++) {
-        await page.waitForFunction((n) => !document.querySelector('#td-input').disabled && document.querySelector('#td-help').textContent.includes(n + ' of 5'), i);
+      for (let i = 1; i <= times; i++) {
+        await page.waitForFunction(([n, of]) => !document.querySelector('#td-input').disabled && document.querySelector('#td-help').textContent.includes(': ' + n + ' of ' + of), [i, times]);
         await page.locator('#td-input').pressSequentially(phrase);
       }
       await closed('type-dialog');
     };
     const HARD = 'I AM THE DOOM';
+    const HARDEST = 'THE DOOM IS IRREVERSIBLE'; // ten times, ten seconds apart, so this test takes a few minutes
     check('Instagram shows Blocked', (await text('Instagram')) === 'Blocked');
     check('Amazon shows its limits and time used: ' + await text('Amazon'), (await text('Amazon')) === '2 minutes a sitting, 10 minutes a day. 1:40 used today');
     check('Outlook shows used up: ' + await text('Outlook'), (await text('Outlook')) === '3 minutes a sitting, 15 minutes a day. Used up for today');
@@ -138,21 +139,24 @@ plistlib.dump({'CFBundleIdentifier':'com.example.veee','CFBundleExecutable':'Vee
     // --- the server itself insists, whatever the page does
     const api = (url, body, ticket) => page.evaluate(async ([u, b, t]) => { const q = await fetch(u, { method: 'POST', headers: { 'X-Focus-Token': TOKEN, 'X-Focus-Challenge': t || '' }, body: JSON.stringify(b) }); return { status: q.status, data: await q.json() }; }, [url, body, ticket]);
     const before = JSON.stringify(cfg());
-    const tryChange = async (label, change, allowed) => {
+    const tryChange = async (label, change, allowed, need = 'remove') => {
       const c = cfg(); change(c, (n) => c.rules.find((q) => q.name === n));
       const q = await api('/api/config', c);
-      check((allowed ? 'free: ' : 'needs typing: ') + label, allowed ? q.status === 200 : (q.status === 403 && q.data.error === 'challenge' && JSON.stringify(cfg()) === before));
+      check((allowed ? 'free: ' : need + ' phrase: ') + label, allowed ? q.status === 200 : (q.status === 403 && q.data.error === 'challenge' && q.data.action === need && JSON.stringify(cfg()) === before));
       fs.writeFileSync(DATA + '/config.json', before);
     };
-    await tryChange('raising the daily limit', (c, f) => { f('Amazon').perDayMinutes = 11; });
+    await tryChange('raising the daily limit', (c, f) => { f('Amazon').perDayMinutes = 11; }, false, 'edit');
+    await tryChange('raising it to a whole day', (c, f) => { f('Amazon').perDayMinutes = 1440; });
+    await tryChange('block to a limit that limits nothing', (c, f) => { Object.assign(f('Instagram'), { mode: 'limit', perDayMinutes: 1440 }); });
     await tryChange('removing the sitting limit', (c, f) => { f('Amazon').perSessionMinutes = 0; });
-    await tryChange('block to limit', (c, f) => { Object.assign(f('Instagram'), { mode: 'limit', perDayMinutes: 1 }); });
+    await tryChange('block to limit', (c, f) => { Object.assign(f('Instagram'), { mode: 'limit', perDayMinutes: 1 }); }, false, 'edit');
     await tryChange('turning off', (c, f) => { f('Instagram').mode = 'off'; });
     await tryChange('removing', (c) => { c.rules = c.rules.filter((q) => q.name !== 'Instagram'); });
     await tryChange('swapping its site for another', (c, f) => { f('Instagram').sites = ['example.com']; });
     await tryChange('narrowing it to one page', (c, f) => { f('Instagram').sites = ['instagram.com/reels']; });
     await tryChange('giving it an end time', (c, f) => { f('Instagram').activeUntil = Date.now() + 60e3; });
-    await tryChange('adding an unblock directly', (c, f) => { f('Instagram').pass = { id: 'x', kind: 'open', until: Date.now() + 3600e3 }; });
+    await tryChange('adding an unblock directly', (c, f) => { f('Instagram').pass = { id: 'x', kind: 'open', until: Date.now() + 1000 }; }, false, 'edit');
+    await tryChange('adding an unblock that lasts for weeks', (c, f) => { f('Instagram').pass = { id: 'x', kind: 'open', until: Date.now() + 30 * 86400e3 }; });
     await tryChange('pointing an app rule elsewhere', (c, f) => { f('Signal').process = 'Nothing'; });
     await tryChange('lowering a limit', (c, f) => { f('Amazon').perDayMinutes = 5; }, true);
     await tryChange('limit to block', (c, f) => { f('Amazon').mode = 'block'; }, true);
@@ -162,10 +166,15 @@ plistlib.dump({'CFBundleIdentifier':'com.example.veee','CFBundleExecutable':'Vee
     check('a wrong phrase is refused', (await api('/api/challenge/entry', { id: ch.id, text: 'doom' })).status === 400);
     await api('/api/challenge/entry', { id: ch.id, text: 'DOOM' });
     check('a second one straight away is refused', (await api('/api/challenge/entry', { id: ch.id, text: 'DOOM' })).status === 429);
+    const slow = (await api('/api/challenge', { action: 'remove', rule: 'Instagram' })).data;
+    await api('/api/challenge/entry', { id: slow.id, text: HARDEST }); await new Promise((z) => setTimeout(z, 8500));
+    check('the longest phrase is refused again after only 8.5 seconds', (await api('/api/challenge/entry', { id: slow.id, text: HARDEST })).status === 429);
     const un = cfg(); un.rules.find((q) => q.name === 'Instagram').mode = 'off';
     check("an unfinished one can't be used for an edit", (await api('/api/config', un, ch.id)).status === 403);
     ch = (await api('/api/challenge', { action: 'edit', rule: 'Amazon' })).data;
     for (let i = 0; i < 5; i++) { await api('/api/challenge/entry', { id: ch.id, text: HARD }); await new Promise((z) => setTimeout(z, 1020)); }
+    const off = cfg(); off.rules.find((q) => q.name === 'Amazon').mode = 'off';
+    check("the shorter phrase isn't enough to turn a rule off", (await api('/api/config', off, ch.id)).status === 403);
     check("typing for one rule doesn't loosen another", (await api('/api/config', un, ch.id)).status === 403);
     const am = cfg(); am.rules.find((q) => q.name === 'Amazon').perDayMinutes = 12;
     check('it does loosen that rule, once', (await api('/api/config', am, ch.id)).status === 200 && rule('Amazon').perDayMinutes === 12);
@@ -176,12 +185,13 @@ plistlib.dump({'CFBundleIdentifier':'com.example.veee','CFBundleExecutable':'Vee
 
     // --- edit, turn off, remove
     await row('Tetris').locator('button:has-text("Edit")').click();
-    await page.check('input[name=rd-mode][value=off]'); await page.click('#rd-save'); await typeIt(HARD); await closed('rule-dialog');
+    await page.check('input[name=rd-mode][value=off]'); const t3 = Date.now(); await page.click('#rd-save'); await typeIt(HARDEST, 10); await closed('rule-dialog');
+    check('turning off takes at least 90 seconds', Date.now() - t3 >= 90e3);
     check('a rule can be turned off', rule('Tetris').mode === 'off' && (await text('Tetris')) === 'Off' && (await page.locator('#rules h3').allTextContents()).includes('Off'));
     await row('Gauntle').locator('button:has-text("Edit")').click();
     await page.click('#rd-remove');
     check('Remove asks for a second click', (await page.textContent('#rd-remove')) === 'Click again to remove' && !!rule('Gauntle'));
-    await page.click('#rd-remove'); await typeIt(HARD); await closed('rule-dialog');
+    await page.click('#rd-remove'); await typeIt(HARDEST, 10); await closed('rule-dialog');
     check('removed', !rule('Gauntle'));
     await row('Amazon').locator('button:has-text("Edit")').click();
     check('editing shows current limits', (await page.inputValue('#rd-session')) === '2' && (await page.inputValue('#rd-day')) === '10' && (await page.inputValue('#rd-sites')) === 'amazon.com');

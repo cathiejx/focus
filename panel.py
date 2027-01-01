@@ -32,10 +32,14 @@ ALLOWED_HOSTS = {"localhost:%d" % PORT, "127.0.0.1:%d" % PORT}
 LOCK = threading.RLock()
 
 # Making a rule looser takes typing a phrase several times, with a pause between.
-TYPE_TIMES = 5
-TYPE_GAP_SECONDS = 1.0
 MORE_MINUTES = 10
-PHRASES = {"more": "DOOM", "midnight": "I AM THE DOOM", "edit": "I AM THE DOOM"}
+TYPING = {
+    # what it's for: phrase, how many times, seconds between each
+    "more": {"phrase": "DOOM", "times": 5, "gap": 1},              # 10 more minutes
+    "midnight": {"phrase": "I AM THE DOOM", "times": 5, "gap": 1},  # off until midnight
+    "edit": {"phrase": "I AM THE DOOM", "times": 5, "gap": 1},      # loosen a rule
+    "remove": {"phrase": "THE DOOM IS IRREVERSIBLE", "times": 10, "gap": 10},  # end a limit entirely
+}
 CHALLENGE_LASTS_SECONDS = 15 * 60
 CHALLENGES = {}
 
@@ -201,9 +205,10 @@ def write_json(path, value):
 class NeedsTyping(Exception):
     """This change makes a rule looser, so the phrase has to be typed first."""
 
-    def __init__(self, rule_id):
+    def __init__(self, rule_id, action):
         super().__init__(rule_id)
         self.rule_id = rule_id
+        self.action = action
 
 
 def save_config(raw, ticket=""):
@@ -214,8 +219,11 @@ def save_config(raw, ticket=""):
             looser = loosened_rules(clean_config(old), config)
             if looser:
                 c = live_challenge(ticket)
-                if not (c and c["action"] == "edit" and c["count"] >= TYPE_TIMES and looser == [c["rule"]]):
-                    raise NeedsTyping(looser[0])
+                rule_id, need = looser[0]
+                enough = ("edit", "remove") if need == "edit" else ("remove",)
+                if not (c and len(looser) == 1 and c["rule"] == rule_id and c["action"] in enough
+                        and c["count"] >= TYPING[c["action"]]["times"]):
+                    raise NeedsTyping(rule_id, need)
                 del CHALLENGES[ticket]  # good for one change
             write_json(BACKUP, old)
         write_json(CONFIG, config)
@@ -243,36 +251,51 @@ def pass_is_looser(old, new):
     return new.get("minutes", 0) > old.get("minutes", 0)
 
 
-def rule_is_looser(old, new):
-    if new is None:
-        return old["mode"] != "off"
-    if pass_is_looser(old.get("pass"), new.get("pass")):
-        return True
+def typing_needed(old, new):
+    """What has to be typed to turn rule `old` into `new`: "remove" if it ends
+    a limit entirely, "edit" if it only loosens it, None if it does neither."""
     if old["mode"] == "off":
-        return False
-    strict = {"off": 0, "limit": 1, "block": 2}
-    if new["kind"] != old["kind"] or strict[new["mode"]] < strict[old["mode"]]:
-        return True
+        return "edit" if new and pass_is_looser(old.get("pass"), new.get("pass")) else None
+    if new is None or new["mode"] == "off" or new["kind"] != old["kind"]:
+        return "remove"
     forever = float("inf")
     if (new.get("activeUntil") or forever) < (old.get("activeUntil") or forever):
-        return True
+        return "remove"  # it would end by itself
     if old["kind"] == "site":
         if not all(any(covers(p, s) for p in new["sites"]) for s in old["sites"]):
-            return True
+            return "remove"
     elif any(new.get(k) != old.get(k) for k in ("bundleId", "process", "appPath")):
-        return True
-    if old["mode"] == "limit" and new["mode"] == "limit":
-        for k in ("perSessionMinutes", "perDayMinutes"):  # 0 = no limit of that kind
-            if (new.get(k) or forever) > (old.get(k) or forever):
-                return True
-        if new.get("sittingPer") == "site" and old.get("sittingPer") != "site":
-            return True
-    return False
+        return "remove"
+
+    def limits(rule):  # a whole day, or 0, is no limit of that kind
+        found = [rule.get(k) or forever for k in ("perSessionMinutes", "perDayMinutes")]
+        return [forever if m >= MAX_MINUTES else m for m in found]
+
+    need = None
+    if new["mode"] == "limit":
+        after = limits(new)
+        if old["mode"] == "block":
+            need = "remove" if after == [forever, forever] else "edit"
+        else:
+            for was, now in zip(limits(old), after):
+                if now > was:
+                    if now == forever:
+                        return "remove"
+                    need = "edit"
+            if new.get("sittingPer") == "site" and old.get("sittingPer") != "site":
+                need = need or "edit"
+    if pass_is_looser(old.get("pass"), new.get("pass")):
+        if new["pass"]["until"] > next_midnight():
+            return "remove"
+        need = need or "edit"
+    return need
 
 
 def loosened_rules(old, new):
+    """[(rule id, what has to be typed)] for every rule that got looser."""
     after = {r["id"]: r for r in new["rules"]}
-    return [r["id"] for r in old["rules"] if rule_is_looser(r, after.get(r["id"]))]
+    needs = [(r["id"], typing_needed(r, after.get(r["id"]))) for r in old["rules"]]
+    return [(rid, need) for rid, need in needs if need]
 
 
 # ---------------------------------------------------------------- typing the phrase
@@ -288,29 +311,30 @@ def start_challenge(action, rule_id):
             del CHALLENGES[cid]
         cid = secrets.token_hex(12)
         CHALLENGES[cid] = {"action": action, "rule": rule_id, "count": 0, "last": None, "started": time.monotonic()}
-    return {"id": cid, "phrase": PHRASES[action], "times": TYPE_TIMES, "gapMs": int(TYPE_GAP_SECONDS * 1000)}
+    return {"id": cid, "phrase": TYPING[action]["phrase"], "times": TYPING[action]["times"], "gapMs": TYPING[action]["gap"] * 1000}
 
 
 def type_entry(cid, text):
     """One typed phrase. Returns (http code, answer)."""
     with LOCK:
         c = live_challenge(cid)
-        if not c or c["count"] >= TYPE_TIMES:
+        if not c or c["count"] >= TYPING[c["action"]]["times"]:
             return 410, {"error": "That took too long. Start again."}
         now = time.monotonic()
-        if text != PHRASES[c["action"]]:
+        rules = TYPING[c["action"]]
+        if text != rules["phrase"]:
             return 400, {"error": "That isn't the phrase.", "count": c["count"]}
-        if c["last"] is not None and now - c["last"] < TYPE_GAP_SECONDS:
-            return 429, {"error": "Too fast. Wait a second between each one.", "count": c["count"]}
-        if c["count"] + 1 == TYPE_TIMES and c["action"] != "edit":
+        if c["last"] is not None and now - c["last"] < rules["gap"]:
+            return 429, {"error": "Too fast. Wait between each one.", "count": c["count"]}
+        if c["count"] + 1 == rules["times"] and c["action"] in ("more", "midnight"):
             config = loosen(c["rule"], c["action"])
             del CHALLENGES[cid]
             if not config:
                 return 410, {"error": "That rule isn't there any more."}
-            return 200, {"count": TYPE_TIMES, "done": True, "config": config}
+            return 200, {"count": rules["times"], "done": True, "config": config}
         c["count"] += 1
         c["last"] = now
-        return 200, {"count": c["count"], "done": c["count"] == TYPE_TIMES}
+        return 200, {"count": c["count"], "done": c["count"] == rules["times"]}
 
 
 def next_midnight():
@@ -459,12 +483,12 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("not an object")
                 if path == "/api/challenge/entry":
                     return self.send_json(*type_entry(str(sent.get("id")), sent.get("text")))
-                if sent.get("action") not in PHRASES:
+                if sent.get("action") not in TYPING:
                     raise ValueError("unknown action")
                 return self.send_json(200, start_challenge(sent["action"], clean_id(sent.get("rule"))))
             config = save_config(sent, self.headers.get("X-Focus-Challenge", ""))
         except NeedsTyping as e:
-            return self.send_json(403, {"error": "challenge", "rule": e.rule_id})
+            return self.send_json(403, {"error": "challenge", "rule": e.rule_id, "action": e.action})
         except (ValueError, UnicodeDecodeError):
             return self.send_json(400, {"error": "could not read those settings"})
         except OSError as e:

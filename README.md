@@ -57,9 +57,11 @@ Installed files live in `~/Library/Application Support/focus!/`:
 The panel listens on `127.0.0.1` only, rejects requests that arrive under any
 other host name, and accepts changes only with a code it hands to its own page.
 
-Any edit that makes a rule looser for good (raising a limit, turning it off,
-removing it or one of its sites) also takes `I AM THE DOOM` five times. Making a
-rule stricter, or adding one, doesn't. `panel.py` does the counting and timing
+Raising a limit, or turning a block into a limit, takes `I AM THE DOOM` five
+times. Ending a limit entirely (removing a rule or one of its sites, turning it
+off, clearing a limit or giving it an end time) takes `THE DOOM IS IRREVERSIBLE`
+ten times with ten seconds between each. Making a rule stricter, or adding one,
+takes no typing. `panel.py` does the counting and timing
 and refuses a looser rule without it. The phrases and numbers are at the top of
 that file.
 
