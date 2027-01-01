@@ -13,8 +13,9 @@ For any website (or part of one, like `youtube.com/shorts`) or any app:
 - **Block** it: closed as soon as it's opened, always or until a set time.
 - **Time limit**: so many minutes per sitting, per day, or both. Daily time
   starts again at midnight. Several sites can share one daily allowance.
-- **Unblock for a while**: fully until a chosen time, or for a number of
-  minutes of use today.
+- **Get more time, the hard way**: 10 more minutes of use takes typing `DOOM`
+  five times; switching a rule off until midnight takes typing `I AM THE DOOM`
+  five times. There is a one-second wait between each, and pasting is off.
 - **Focus mode**: for a set length of time, close every website except the
   ones you allow (by default the sites open when it starts, Claude and
   Google search).
@@ -56,6 +57,12 @@ Installed files live in `~/Library/Application Support/focus!/`:
 The panel listens on `127.0.0.1` only, rejects requests that arrive under any
 other host name, and accepts changes only with a code it hands to its own page.
 
+Any edit that makes a rule looser for good (raising a limit, turning it off,
+removing it or one of its sites) also takes `I AM THE DOOM` five times. Making a
+rule stricter, or adding one, doesn't. `panel.py` does the counting and timing
+and refuses a looser rule without it. The phrases and numbers are at the top of
+that file.
+
 ### Rules in `config.json`
 
 ```json
@@ -69,15 +76,17 @@ other host name, and accepts changes only with a code it hands to its own page.
 - `sittingPer: "site"` gives each site in a rule its own sitting timer while they share the daily minutes.
 - `activeUntil` (a time in milliseconds) makes a rule temporary.
 - `pass` is a temporary exception: `{ "kind": "open", "until": … }` or
-  `{ "kind": "budget", "minutes": 10, "until": … }`.
+  `{ "kind": "budget", "minutes": 10, "until": … }`. Budget minutes come on top of
+  the rule's own limits, which apply again once they're used.
 
 ## Limits
 
 - Firefox isn't covered: it doesn't let other programs see its tabs.
 - A tab can stay open for up to about a second before it is closed.
 - Focus mode covers websites, not apps.
-- It is a self-control aid, not a lock: anyone using the Mac can open the panel
-  and change the rules.
+- It is a self-control aid, not a lock: anyone using the Mac can edit
+  `config.json` or uninstall it, and focus mode can be ended from the panel
+  without typing anything.
 
 ## Tests
 

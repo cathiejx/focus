@@ -96,6 +96,11 @@
   .segmented button { border: 0; border-radius: 0; background: none; }
   .segmented button[aria-pressed=true] { background: var(--accent); color: var(--accent-ink); }
   .dialog-foot { display: flex; justify-content: space-between; gap: 10px; margin-top: 20px; }
+  .phrase { font: 700 30px/1.2 ui-rounded, "SF Pro Rounded", -apple-system, system-ui, sans-serif; letter-spacing: .03em; margin: 18px 0 12px; user-select: none; -webkit-user-select: none; }
+  .pips { display: flex; gap: 7px; margin-bottom: 14px; }
+  .pip { width: 12px; height: 12px; border-radius: 50%; background: var(--line); }
+  .pip.done { background: var(--accent); }
+  #td-input { width: 100%; font-size: 18px; margin-bottom: 8px; }
   .error { color: var(--block); font-size: 13.5px; min-height: 1.4em; margin-top: 10px; }
   [hidden] { display: none !important; }
   #toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: var(--ink); color: var(--paper); padding: 9px 16px; border-radius: 999px; font-size: 14px; opacity: 0; pointer-events: none; transition: opacity .2s; }
@@ -187,7 +192,7 @@
     <div class="card-head">
       <div>
         <h2 id="rules-title">Sites and apps</h2>
-        <p class="muted">Block them, give them a time limit, or unblock them for a while.</p>
+        <p class="muted">Block them, give them a time limit, or type your way to more time.</p>
       </div>
       <button class="primary" id="add-rule">Add a site or app</button>
     </div>
@@ -267,30 +272,15 @@
   </div>
 </dialog>
 
-<dialog id="pass-dialog" aria-labelledby="pd-title">
-  <h2 id="pd-title">Unblock</h2>
-  <div style="display:grid; gap:8px">
-    <label class="option"><input type="radio" name="pd-kind" value="open" checked><div><b id="pd-open-label">Unblock it</b>
-      <div class="sub small row">until
-        <select id="pd-until" aria-label="Until when">
-          <option value="15">15 minutes from now</option>
-          <option value="30">30 minutes from now</option>
-          <option value="60">1 hour from now</option>
-          <option value="120">2 hours from now</option>
-          <option value="today" selected>midnight tonight</option>
-          <option value="custom">other…</option>
-        </select>
-        <span id="pd-custom-wrap" hidden><input type="number" id="pd-custom" min="1" value="45" aria-label="Minutes from now"> minutes from now</span>
-      </div></div></label>
-    <label class="option"><input type="radio" name="pd-kind" value="budget"><div><b>Allow some minutes of use today</b>
-      <div class="sub small row"><input type="number" id="pd-minutes" min="1" max="1440" value="10" step="any" aria-label="Minutes of use"> minutes, counted only while it's open</div>
-      <div class="muted small" style="margin-top:4px">When they're used up it closes until midnight. No sitting limit while they last.</div></div></label>
-  </div>
-  <div class="error" id="pd-error" role="alert"></div>
-  <div class="dialog-foot">
-    <span></span>
-    <div class="row"><button type="button" id="pd-cancel">Cancel</button><button type="button" class="primary" id="pd-save">Unblock</button></div>
-  </div>
+<dialog id="type-dialog" aria-labelledby="td-title">
+  <h2 id="td-title"></h2>
+  <p class="muted" id="td-what"></p>
+  <div class="phrase" id="td-phrase"></div>
+  <div class="pips" id="td-pips" aria-hidden="true"></div>
+  <input type="text" id="td-input" aria-labelledby="td-help" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+  <p class="muted small" id="td-help" role="status"></p>
+  <div class="error" id="td-error" role="alert"></div>
+  <div class="dialog-foot"><span></span><button type="button" id="td-cancel">Never mind</button></div>
 </dialog>
 
 <div id="toast" role="status"></div>
@@ -408,29 +398,37 @@ async function load() {
 }
 
 // Makes a change to the settings and saves it straight away.
-async function save(change) {
+// If it makes a rule looser, the phrase has to be typed before it's saved.
+async function save(change, ticket) {
   if (!config) return false;
   const next = JSON.parse(JSON.stringify(config));
   change(next);
   saving = true;
+  let blockedRule = null;
   try {
     const res = await fetch('/api/config', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Focus-Token': TOKEN },
+      headers: { 'Content-Type': 'application/json', 'X-Focus-Token': TOKEN, 'X-Focus-Challenge': ticket || '' },
       body: JSON.stringify(next),
     });
     const data = await res.json();
     if (res.status === 403 && data.error === 'reload') { location.reload(); return false; }
-    if (!res.ok) throw new Error(data.error || 'not saved');
-    config = data.config;
-    render();
-    return true;
+    if (res.status === 403 && data.error === 'challenge' && !ticket) blockedRule = data.rule;
+    else if (!res.ok) throw new Error(data.error === 'challenge' ? 'the settings changed meanwhile' : (data.error || 'not saved'));
+    else {
+      config = data.config;
+      render();
+      return true;
+    }
   } catch (e) {
     toast("Couldn't save: " + e.message);
     return false;
   } finally {
     saving = false;
   }
+  const rule = config.rules.find((r) => r.id === blockedRule);
+  const answer = await typePhrase('edit', blockedRule, 'Loosen ' + (rule ? rule.name : 'this rule'), 'This change makes the rule less strict for good.');
+  return answer ? save(change, answer.ticket) : false;
 }
 
 // ---------------------------------------------------------------- the page
@@ -499,6 +497,13 @@ function activePass(rule) {
   return rule.pass && rule.pass.until > Date.now() ? rule.pass : null;
 }
 
+// The same, but not once its extra minutes are used up.
+function livePass(rule) {
+  const pass = activePass(rule);
+  const st = (status && status.rules && status.rules[rule.id]) || {};
+  return pass && pass.kind === 'budget' && (st.passUsed || 0) >= pass.minutes * MIN ? null : pass;
+}
+
 // What to say about a rule right now.
 function describe(rule) {
   const st = (status && status.rules && status.rules[rule.id]) || {};
@@ -506,8 +511,7 @@ function describe(rule) {
   if (pass && pass.kind === 'open') return { tone: 'open', text: 'Unblocked until ' + clockTime(pass.until) };
   if (pass && pass.kind === 'budget') {
     const left = pass.minutes * MIN - (st.passUsed || 0);
-    if (left <= 0) return { tone: 'blocked', text: 'Its ' + minutesWords(pass.minutes) + ' are used up. Closed until ' + clockTime(pass.until) };
-    return { tone: 'open', text: stopwatch(left) + ' of use left, until ' + clockTime(pass.until) };
+    if (left > 0) return { tone: 'open', text: stopwatch(left) + ' of use left, until ' + clockTime(pass.until) };
   }
   if (rule.mode === 'off' || ruleEnded(rule)) return { tone: 'off', text: 'Off' };
   const until = rule.activeUntil ? ' until ' + clockTime(rule.activeUntil) : '';
@@ -529,7 +533,7 @@ function groupOf(rule) {
 function renderRules() {
   const box = $('rules');
   // Rebuild the list only when its shape changes; otherwise just refresh the wording.
-  const key = JSON.stringify(config.rules.map((r) => [r, !!activePass(r), ruleEnded(r)]));
+  const key = JSON.stringify(config.rules.map((r) => [r, !!livePass(r), ruleEnded(r)]));
   if (key !== rulesKey) {
     rulesKey = key;
     const groups = [['block', 'Blocked'], ['limit', 'Time limits'], ['off', 'Off']];
@@ -553,15 +557,17 @@ function renderRules() {
 }
 
 function ruleRow(rule) {
-  const pass = activePass(rule);
+  const pass = livePass(rule);
   const off = groupOf(rule) === 'off';
   const what = rule.kind === 'app' ? null : rule.sites.join(', ');
   const actions = [];
   if (pass) {
     actions.push(el('button', { type: 'button', onclick: () => save((c) => { const r = c.rules.find((x) => x.id === rule.id); if (r) delete r.pass; }) },
       rule.mode === 'block' ? 'Block again' : (rule.mode === 'limit' ? 'Back to its limits' : 'End it')));
-  } else if (!off) {
-    actions.push(el('button', { type: 'button', onclick: () => openPassDialog(rule) }, 'Unblock…'));
+  }
+  if (!off && !(pass && pass.kind === 'open')) {
+    actions.push(el('button', { type: 'button', onclick: () => loosen(rule, 'more') }, '+10 min'));
+    actions.push(el('button', { type: 'button', onclick: () => loosen(rule, 'midnight') }, 'Off until midnight'));
   }
   actions.push(el('button', { type: 'button', class: 'quiet', onclick: () => openRuleDialog(rule) }, 'Edit'));
   return el('div', { class: 'rule' },
@@ -614,45 +620,90 @@ $('focus-on-add').addEventListener('keydown', (e) => { if (e.key === 'Enter') $(
 
 $('notify').addEventListener('change', (e) => save((c) => { c.settings = { notify: e.target.checked }; }));
 
-// ---------------------------------------------------------------- unblock dialog
+// ---------------------------------------------------------------- typing the phrase
 
-let passRule = null;
+let typing = null;   // { id, phrase, times, gapMs, count, finish }
 
-function openPassDialog(rule) {
-  passRule = rule;
-  $('pd-title').textContent = 'Unblock ' + rule.name;
-  $('pd-open-label').textContent = rule.mode === 'limit' ? 'Lift its limits' : 'Unblock it';
-  document.querySelector('input[name=pd-kind][value=open]').checked = true;
-  $('pd-until').value = 'today';
-  $('pd-custom-wrap').hidden = true;
-  $('pd-error').textContent = '';
-  $('pass-dialog').showModal();
+async function post(path, body) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Focus-Token': TOKEN },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (res.status === 403 && data.error === 'reload') location.reload();
+  return { ok: res.ok, data: data };
 }
 
-$('pd-until').addEventListener('change', () => { $('pd-custom-wrap').hidden = $('pd-until').value !== 'custom'; });
-$('pd-minutes').addEventListener('focus', () => { document.querySelector('input[name=pd-kind][value=budget]').checked = true; });
-$('pd-cancel').addEventListener('click', () => $('pass-dialog').close());
-$('pd-save').addEventListener('click', async () => {
-  const kind = document.querySelector('input[name=pd-kind]:checked').value;
-  const pass = { id: newId('p'), kind: kind };
-  if (kind === 'open') {
-    const v = $('pd-until').value;
-    if (v === 'today') pass.until = endOfToday();
-    else {
-      const minutes = v === 'custom' ? parseFloat($('pd-custom').value) : parseFloat(v);
-      if (!(minutes > 0)) { $('pd-error').textContent = 'Enter how many minutes from now.'; return; }
-      pass.until = Date.now() + minutes * MIN;
-    }
-  } else {
-    const minutes = parseFloat($('pd-minutes').value);
-    if (!(minutes > 0) || minutes > 1440) { $('pd-error').textContent = 'Enter how many minutes of use to allow.'; return; }
-    pass.minutes = minutes;
-    pass.until = endOfToday();
+// Asks for the phrase. Gives back the finished answer, or null if cancelled.
+// The panel's helper program does the counting and timing, not this page.
+async function typePhrase(action, ruleId, title, what) {
+  let start;
+  try { start = await post('/api/challenge', { action: action, rule: ruleId }); } catch (e) { start = { ok: false }; }
+  if (!start.ok) { toast("Couldn't start. Try reloading this page"); return null; }
+  return new Promise((finish) => {
+    typing = Object.assign({ count: 0, finish: finish }, start.data);
+    $('td-title').textContent = title;
+    $('td-what').textContent = what;
+    $('td-phrase').textContent = typing.phrase;
+    $('td-error').textContent = '';
+    $('type-dialog').showModal();
+    nextEntry();
+  });
+}
+
+function nextEntry() {
+  const t = typing;
+  $('td-pips').replaceChildren(...Array.from({ length: t.times }, (_, i) => el('span', { class: i < t.count ? 'pip done' : 'pip' })));
+  $('td-input').value = '';
+  $('td-input').disabled = false;
+  $('td-input').focus();
+  $('td-help').textContent = 'Type it, in capitals: ' + (t.count + 1) + ' of ' + t.times;
+}
+
+function endTyping(answer) {
+  const t = typing;
+  typing = null;
+  if (!t) return;
+  $('type-dialog').close();
+  t.finish(answer);
+}
+
+$('td-input').addEventListener('beforeinput', (e) => {
+  if (/^insertFrom(Paste|Drop|Yank)/.test(e.inputType)) {
+    e.preventDefault();
+    $('td-error').textContent = 'Pasting is off. Type it out.';
   }
-  const id = passRule.id;
-  const ok = await save((c) => { const r = c.rules.find((x) => x.id === id); if (r) r.pass = pass; });
-  if (ok) $('pass-dialog').close();
 });
+$('td-input').addEventListener('input', async () => {
+  const t = typing;
+  const text = $('td-input').value;
+  if (!t) return;
+  $('td-error').textContent = t.phrase.startsWith(text) ? '' : (t.phrase.startsWith(text.toUpperCase()) ? 'It has to be in capitals.' : "That doesn't match.");
+  if (text !== t.phrase) return;
+  $('td-input').disabled = true;
+  let res;
+  try { res = await post('/api/challenge/entry', { id: t.id, text: text }); } catch (e) { res = { ok: false, data: { error: "The control panel isn't answering." } }; }
+  if (typing !== t) return; // cancelled meanwhile
+  if (!res.ok) $('td-error').textContent = res.data.error;
+  if (res.data.done) { endTyping(Object.assign({ ticket: t.id }, res.data)); return; }
+  if (res.ok) t.count = res.data.count;
+  $('td-pips').querySelectorAll('.pip').forEach((p, i) => p.classList.toggle('done', i < t.count));
+  $('td-help').textContent = 'Wait a second…';
+  setTimeout(() => { if (typing === t) nextEntry(); }, t.gapMs + 30);
+});
+$('td-cancel').addEventListener('click', () => endTyping(null));
+$('type-dialog').addEventListener('close', () => endTyping(null)); // Esc
+
+async function loosen(rule, action) {
+  const more = action === 'more';
+  const answer = await typePhrase(action, rule.id,
+    more ? '10 more minutes of ' + rule.name : rule.name + ' until midnight',
+    more ? 'Counted only while it\'s open.' : 'No blocking and no limits for the rest of today.');
+  if (!answer) return;
+  config = answer.config;
+  render();
+}
 
 // ---------------------------------------------------------------- add / edit dialog
 

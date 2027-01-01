@@ -45,13 +45,25 @@ plistlib.dump({'CFBundleIdentifier':'com.example.veee','CFBundleExecutable':'Vee
 
     const browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH, args: ['--no-sandbox'] } : {});
     const page = await browser.newPage({ viewport: { width: 900, height: 1100 } });
-    const errors = []; page.on('pageerror', (e) => errors.push(String(e))); page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+    // (refusals are tested on purpose, so their log lines are skipped)
+    const errors = []; page.on('pageerror', (e) => errors.push(String(e))); page.on('console', (m) => { if (m.type() === 'error' && !/status of 4(00|03|29)/.test(m.text())) errors.push(m.text()); });
     await page.goto(base + '/');
     await page.waitForSelector('.rule');
     check('health shows Running', (await page.textContent('#health-text')) === 'Running');
     const row = (name) => page.locator('.rule', { has: page.locator('.rule-name', { hasText: new RegExp('^' + name.replace('+', '\\+') + '$') }) });
     const text = async (name) => row(name).locator('.state').textContent();
     const closed = (id) => page.waitForSelector('#' + id + ':not([open])', { state: 'attached' });
+    // Types the phrase the dialog asks for, five times, waiting for the box each time.
+    const typeIt = async (phrase) => {
+      await page.waitForSelector('#type-dialog[open]');
+      if ((await page.textContent('#td-phrase')) !== phrase) throw new Error('asked for ' + await page.textContent('#td-phrase') + ', expected ' + phrase);
+      for (let i = 1; i <= 5; i++) {
+        await page.waitForFunction((n) => !document.querySelector('#td-input').disabled && document.querySelector('#td-help').textContent.includes(n + ' of 5'), i);
+        await page.locator('#td-input').pressSequentially(phrase);
+      }
+      await closed('type-dialog');
+    };
+    const HARD = 'I AM THE DOOM';
     check('Instagram shows Blocked', (await text('Instagram')) === 'Blocked');
     check('Amazon shows its limits and time used: ' + await text('Amazon'), (await text('Amazon')) === '2 minutes a sitting, 10 minutes a day. 1:40 used today');
     check('Outlook shows used up: ' + await text('Outlook'), (await text('Outlook')) === '3 minutes a sitting, 15 minutes a day. Used up for today');
@@ -90,47 +102,92 @@ plistlib.dump({'CFBundleIdentifier':'com.example.veee','CFBundleExecutable':'Vee
     x = rule('Veee+');
     check('app rule saved with what focus needs to quit it', x && x.kind === 'app' && x.bundleId === 'com.example.veee' && x.process === 'Veee Plus Program' && x.appPath === path.join(APPS, 'Utilities', 'Veee+.app') && x.mode === 'block');
 
-    // --- unblock for 15 minutes, then block again
-    await row('Instagram').locator('button:has-text("Unblock")').click();
-    await page.selectOption('#pd-until', '15'); const t1 = Date.now(); await page.click('#pd-save'); await closed('pass-dialog');
-    x = rule('Instagram');
-    check('15-minute unblock saved', x.pass && x.pass.kind === 'open' && Math.abs(x.pass.until - (t1 + 15 * 60e3)) < 5000);
-    check('shown: ' + await text('Instagram'), /^Unblocked until /.test(await text('Instagram')));
-    await row('Instagram').locator('button:has-text("Block again")').click();
-    await page.waitForFunction(() => document.querySelector('#rules').textContent.includes('Block again') === false);
-    check('"Block again" removes it', !rule('Instagram').pass && (await text('Instagram')) === 'Blocked');
-
-    // --- minutes of use for an app
-    await row('Signal').locator('button:has-text("Unblock")').click();
-    await page.fill('#pd-minutes', '5');
-    check('typing minutes selects that option', await page.isChecked('input[name=pd-kind][value=budget]'));
-    await page.click('#pd-save'); await closed('pass-dialog');
-    x = rule('Signal');
+    // --- 10 more minutes: DOOM five times
     const midnight = new Date(); midnight.setHours(24, 0, 0, 0);
-    check('5 minutes of use until midnight saved', x.pass && x.pass.kind === 'budget' && x.pass.minutes === 5 && x.pass.until === midnight.getTime());
-    check('shown: ' + await text('Signal'), (await text('Signal')) === '5:00 of use left, until midnight');
+    await row('Signal').locator('button:has-text("+10 min")').click();
+    await page.waitForSelector('#type-dialog[open]');
+    await page.locator('#td-input').pressSequentially('doom');
+    check('small letters are not accepted', (await page.textContent('#td-error')).includes('capitals') && (await page.textContent('#td-help')).includes('1 of 5'));
+    await page.fill('#td-input', '');
+    const pasted = await page.evaluate(() => { const i = document.querySelector('#td-input'); return i.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertFromPaste', data: 'DOOM', cancelable: true, bubbles: true })); });
+    check('pasting is refused', pasted === false);
+    await page.locator('#td-input').pressSequentially('DOOM');
+    check('locked after each one', await page.isDisabled('#td-input'));
+    await page.waitForFunction(() => document.querySelector('#td-help').textContent.includes('2 of 5'));
+    await page.click('#td-cancel'); await closed('type-dialog');
+    check('giving up part way changes nothing', !rule('Signal').pass);
+    const t1 = Date.now();
+    await row('Signal').locator('button:has-text("+10 min")').click(); await typeIt('DOOM');
+    check('takes at least 4 seconds of waiting', Date.now() - t1 >= 4000);
+    x = rule('Signal');
+    check('10 minutes of use until midnight saved', x.pass && x.pass.kind === 'budget' && x.pass.minutes === 10 && x.pass.until === midnight.getTime());
+    check('shown: ' + await text('Signal'), (await text('Signal')) === '10:00 of use left, until midnight');
     check('Signal keeps its quit-by-name method (no app path added)', !x.appPath && x.process === 'Signal');
+    const firstPass = x.pass.id;
+    await row('Signal').locator('button:has-text("+10 min")').click(); await typeIt('DOOM');
+    check('doing it again adds 10 more to the same allowance', rule('Signal').pass.minutes === 20 && rule('Signal').pass.id === firstPass);
+    await row('Signal').locator('button:has-text("Block again")').click();
+    await page.waitForFunction(() => !document.querySelector('#rules').textContent.includes('Block again'));
+    check('"Block again" needs no typing', !rule('Signal').pass && (await text('Signal')) === 'Blocked');
 
-    // --- lift limits on a limited rule until midnight
-    await row('Messages').locator('button:has-text("Unblock")').click();
-    check('wording for a limited rule', (await page.textContent('#pd-open-label')) === 'Lift its limits');
-    await page.click('#pd-save'); await closed('pass-dialog');
-    check('Messages unlimited until midnight: ' + await text('Messages'), rule('Messages').pass.until === midnight.getTime() && (await text('Messages')) === 'Unblocked until midnight');
+    // --- off until midnight: the longer phrase five times
+    await row('Messages').locator('button:has-text("Off until midnight")').click(); await typeIt(HARD);
+    check('Messages unlimited until midnight: ' + await text('Messages'), rule('Messages').pass.kind === 'open' && rule('Messages').pass.until === midnight.getTime() && (await text('Messages')) === 'Unblocked until midnight');
+    check('no more-time buttons while it is off', await row('Messages').locator('button:has-text("+10 min")').count() === 0);
+
+    // --- the server itself insists, whatever the page does
+    const api = (url, body, ticket) => page.evaluate(async ([u, b, t]) => { const q = await fetch(u, { method: 'POST', headers: { 'X-Focus-Token': TOKEN, 'X-Focus-Challenge': t || '' }, body: JSON.stringify(b) }); return { status: q.status, data: await q.json() }; }, [url, body, ticket]);
+    const before = JSON.stringify(cfg());
+    const tryChange = async (label, change, allowed) => {
+      const c = cfg(); change(c, (n) => c.rules.find((q) => q.name === n));
+      const q = await api('/api/config', c);
+      check((allowed ? 'free: ' : 'needs typing: ') + label, allowed ? q.status === 200 : (q.status === 403 && q.data.error === 'challenge' && JSON.stringify(cfg()) === before));
+      fs.writeFileSync(DATA + '/config.json', before);
+    };
+    await tryChange('raising the daily limit', (c, f) => { f('Amazon').perDayMinutes = 11; });
+    await tryChange('removing the sitting limit', (c, f) => { f('Amazon').perSessionMinutes = 0; });
+    await tryChange('block to limit', (c, f) => { Object.assign(f('Instagram'), { mode: 'limit', perDayMinutes: 1 }); });
+    await tryChange('turning off', (c, f) => { f('Instagram').mode = 'off'; });
+    await tryChange('removing', (c) => { c.rules = c.rules.filter((q) => q.name !== 'Instagram'); });
+    await tryChange('swapping its site for another', (c, f) => { f('Instagram').sites = ['example.com']; });
+    await tryChange('narrowing it to one page', (c, f) => { f('Instagram').sites = ['instagram.com/reels']; });
+    await tryChange('giving it an end time', (c, f) => { f('Instagram').activeUntil = Date.now() + 60e3; });
+    await tryChange('adding an unblock directly', (c, f) => { f('Instagram').pass = { id: 'x', kind: 'open', until: Date.now() + 3600e3 }; });
+    await tryChange('pointing an app rule elsewhere', (c, f) => { f('Signal').process = 'Nothing'; });
+    await tryChange('lowering a limit', (c, f) => { f('Amazon').perDayMinutes = 5; }, true);
+    await tryChange('limit to block', (c, f) => { f('Amazon').mode = 'block'; }, true);
+    await tryChange('adding a site to a rule', (c, f) => { f('Instagram').sites.push('threads.net'); }, true);
+    await tryChange('renaming', (c, f) => { f('Instagram').name = 'IG'; }, true);
+    let ch = (await api('/api/challenge', { action: 'more', rule: 'Instagram' })).data;
+    check('a wrong phrase is refused', (await api('/api/challenge/entry', { id: ch.id, text: 'doom' })).status === 400);
+    await api('/api/challenge/entry', { id: ch.id, text: 'DOOM' });
+    check('a second one straight away is refused', (await api('/api/challenge/entry', { id: ch.id, text: 'DOOM' })).status === 429);
+    const un = cfg(); un.rules.find((q) => q.name === 'Instagram').mode = 'off';
+    check("an unfinished one can't be used for an edit", (await api('/api/config', un, ch.id)).status === 403);
+    ch = (await api('/api/challenge', { action: 'edit', rule: 'Amazon' })).data;
+    for (let i = 0; i < 5; i++) { await api('/api/challenge/entry', { id: ch.id, text: HARD }); await new Promise((z) => setTimeout(z, 1020)); }
+    check("typing for one rule doesn't loosen another", (await api('/api/config', un, ch.id)).status === 403);
+    const am = cfg(); am.rules.find((q) => q.name === 'Amazon').perDayMinutes = 12;
+    check('it does loosen that rule, once', (await api('/api/config', am, ch.id)).status === 200 && rule('Amazon').perDayMinutes === 12);
+    am.rules.find((q) => q.name === 'Amazon').perDayMinutes = 14;
+    check('...and not twice', (await api('/api/config', am, ch.id)).status === 403);
+    fs.writeFileSync(DATA + '/config.json', before);
+    await page.waitForFunction(() => config.rules.find((q) => q.name === 'Amazon').perDayMinutes === 10);
 
     // --- edit, turn off, remove
     await row('Tetris').locator('button:has-text("Edit")').click();
-    await page.check('input[name=rd-mode][value=off]'); await page.click('#rd-save'); await closed('rule-dialog');
+    await page.check('input[name=rd-mode][value=off]'); await page.click('#rd-save'); await typeIt(HARD); await closed('rule-dialog');
     check('a rule can be turned off', rule('Tetris').mode === 'off' && (await text('Tetris')) === 'Off' && (await page.locator('#rules h3').allTextContents()).includes('Off'));
     await row('Gauntle').locator('button:has-text("Edit")').click();
     await page.click('#rd-remove');
     check('Remove asks for a second click', (await page.textContent('#rd-remove')) === 'Click again to remove' && !!rule('Gauntle'));
-    await page.click('#rd-remove'); await closed('rule-dialog');
+    await page.click('#rd-remove'); await typeIt(HARD); await closed('rule-dialog');
     check('removed', !rule('Gauntle'));
     await row('Amazon').locator('button:has-text("Edit")').click();
     check('editing shows current limits', (await page.inputValue('#rd-session')) === '2' && (await page.inputValue('#rd-day')) === '10' && (await page.inputValue('#rd-sites')) === 'amazon.com');
     await page.fill('#rd-day', '1'); await page.click('#rd-save');
     check('a sitting longer than the day is refused', (await page.textContent('#rd-error')).includes("can't be longer"));
-    await page.fill('#rd-day', '20'); await page.click('#rd-save'); await closed('rule-dialog');
+    await page.fill('#rd-day', '20'); await page.click('#rd-save'); await page.waitForSelector('#type-dialog[open]'); await page.screenshot({ path: process.env.SHOT || path.join(TMP, 's.png') }); await typeIt(HARD); await closed('rule-dialog');
     check('edit saved, same rule (time used today is kept)', rule('Amazon').perDayMinutes === 20 && rule('Amazon').id === 'Amazon');
 
     // --- focus mode

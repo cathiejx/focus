@@ -29,7 +29,15 @@ PAGE = os.path.join(HERE, "panel.html")
 # code when it loads, and has to send it back with every change.
 TOKEN = secrets.token_hex(16)
 ALLOWED_HOSTS = {"localhost:%d" % PORT, "127.0.0.1:%d" % PORT}
-LOCK = threading.Lock()
+LOCK = threading.RLock()
+
+# Making a rule looser takes typing a phrase several times, with a pause between.
+TYPE_TIMES = 5
+TYPE_GAP_SECONDS = 1.0
+MORE_MINUTES = 10
+PHRASES = {"more": "DOOM", "midnight": "I AM THE DOOM", "edit": "I AM THE DOOM"}
+CHALLENGE_LASTS_SECONDS = 15 * 60
+CHALLENGES = {}
 
 MAX_BODY = 300 * 1000
 MAX_MINUTES = 24 * 60
@@ -190,13 +198,146 @@ def write_json(path, value):
     os.replace(tmp, path)
 
 
-def save_config(raw):
+class NeedsTyping(Exception):
+    """This change makes a rule looser, so the phrase has to be typed first."""
+
+    def __init__(self, rule_id):
+        super().__init__(rule_id)
+        self.rule_id = rule_id
+
+
+def save_config(raw, ticket=""):
     config = clean_config(raw)
     with LOCK:
         old = read_json(CONFIG)
         if isinstance(old, dict) and isinstance(old.get("rules"), list):
+            looser = loosened_rules(clean_config(old), config)
+            if looser:
+                c = live_challenge(ticket)
+                if not (c and c["action"] == "edit" and c["count"] >= TYPE_TIMES and looser == [c["rule"]]):
+                    raise NeedsTyping(looser[0])
+                del CHALLENGES[ticket]  # good for one change
             write_json(BACKUP, old)
         write_json(CONFIG, config)
+    return config
+
+
+# ---------------------------------------------------------------- what counts as looser
+
+def covers(pattern, site):
+    """Whether everything on `site` is also matched by `pattern`."""
+    host, _, path = re.sub(r"^www\.", "", site).partition("/")
+    phost, _, ppath = re.sub(r"^www\.", "", pattern).partition("/")
+    if re.match(r"^www\.", pattern) and not re.match(r"^www\.", site):
+        return False  # www.example.com alone is narrower than example.com
+    if host != phost and not host.endswith("." + phost):
+        return False
+    return not ppath or path == ppath or path.startswith(ppath + "/")
+
+
+def pass_is_looser(old, new):
+    if not new:
+        return False
+    if not old or old["id"] != new["id"] or old["kind"] != new["kind"] or new["until"] > old["until"]:
+        return True
+    return new.get("minutes", 0) > old.get("minutes", 0)
+
+
+def rule_is_looser(old, new):
+    if new is None:
+        return old["mode"] != "off"
+    if pass_is_looser(old.get("pass"), new.get("pass")):
+        return True
+    if old["mode"] == "off":
+        return False
+    strict = {"off": 0, "limit": 1, "block": 2}
+    if new["kind"] != old["kind"] or strict[new["mode"]] < strict[old["mode"]]:
+        return True
+    forever = float("inf")
+    if (new.get("activeUntil") or forever) < (old.get("activeUntil") or forever):
+        return True
+    if old["kind"] == "site":
+        if not all(any(covers(p, s) for p in new["sites"]) for s in old["sites"]):
+            return True
+    elif any(new.get(k) != old.get(k) for k in ("bundleId", "process", "appPath")):
+        return True
+    if old["mode"] == "limit" and new["mode"] == "limit":
+        for k in ("perSessionMinutes", "perDayMinutes"):  # 0 = no limit of that kind
+            if (new.get(k) or forever) > (old.get(k) or forever):
+                return True
+        if new.get("sittingPer") == "site" and old.get("sittingPer") != "site":
+            return True
+    return False
+
+
+def loosened_rules(old, new):
+    after = {r["id"]: r for r in new["rules"]}
+    return [r["id"] for r in old["rules"] if rule_is_looser(r, after.get(r["id"]))]
+
+
+# ---------------------------------------------------------------- typing the phrase
+
+def live_challenge(cid):
+    c = CHALLENGES.get(cid)
+    return c if c and time.monotonic() - c["started"] < CHALLENGE_LASTS_SECONDS else None
+
+
+def start_challenge(action, rule_id):
+    with LOCK:
+        for cid in [k for k in CHALLENGES if not live_challenge(k)]:
+            del CHALLENGES[cid]
+        cid = secrets.token_hex(12)
+        CHALLENGES[cid] = {"action": action, "rule": rule_id, "count": 0, "last": None, "started": time.monotonic()}
+    return {"id": cid, "phrase": PHRASES[action], "times": TYPE_TIMES, "gapMs": int(TYPE_GAP_SECONDS * 1000)}
+
+
+def type_entry(cid, text):
+    """One typed phrase. Returns (http code, answer)."""
+    with LOCK:
+        c = live_challenge(cid)
+        if not c or c["count"] >= TYPE_TIMES:
+            return 410, {"error": "That took too long. Start again."}
+        now = time.monotonic()
+        if text != PHRASES[c["action"]]:
+            return 400, {"error": "That isn't the phrase.", "count": c["count"]}
+        if c["last"] is not None and now - c["last"] < TYPE_GAP_SECONDS:
+            return 429, {"error": "Too fast. Wait a second between each one.", "count": c["count"]}
+        if c["count"] + 1 == TYPE_TIMES and c["action"] != "edit":
+            config = loosen(c["rule"], c["action"])
+            del CHALLENGES[cid]
+            if not config:
+                return 410, {"error": "That rule isn't there any more."}
+            return 200, {"count": TYPE_TIMES, "done": True, "config": config}
+        c["count"] += 1
+        c["last"] = now
+        return 200, {"count": c["count"], "done": c["count"] == TYPE_TIMES}
+
+
+def next_midnight():
+    if hasattr(time, "tzset"):
+        time.tzset()  # notice if the Mac has changed time zone
+    t = time.localtime()
+    return int(time.mktime((t.tm_year, t.tm_mon, t.tm_mday + 1, 0, 0, 0, 0, 0, -1))) * 1000
+
+
+def loosen(rule_id, action):
+    """Adds 10 minutes of use, or lifts the rule until midnight."""
+    old = read_json(CONFIG)
+    config = clean_config(old)
+    rule = next((r for r in config["rules"] if r["id"] == rule_id), None)
+    if not rule:
+        return None
+    until = next_midnight()
+    p = rule.get("pass")
+    if action == "midnight":
+        rule["pass"] = {"id": "p" + secrets.token_hex(4), "kind": "open", "until": until}
+    elif p and p["kind"] == "budget":  # same id, so minutes already used stay used
+        p["minutes"] = clean_minutes(p["minutes"] + MORE_MINUTES)
+        p["until"] = max(p["until"], until)
+    elif not p:
+        rule["pass"] = {"id": "p" + secrets.token_hex(4), "kind": "budget", "until": until, "minutes": MORE_MINUTES}
+    write_json(BACKUP, old)
+    write_json(CONFIG, config)
     return config
 
 
@@ -306,12 +447,24 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(length)
         if not self.host_ok():
             return self.send_json(403, {"error": "wrong address"})
-        if self.path.split("?", 1)[0] != "/api/config":
+        path = self.path.split("?", 1)[0]
+        if path not in ("/api/config", "/api/challenge", "/api/challenge/entry"):
             return self.send_json(404, {"error": "not found"})
         if not secrets.compare_digest(self.headers.get("X-Focus-Token", ""), TOKEN):
             return self.send_json(403, {"error": "reload"})  # page is from before a restart
         try:
-            config = save_config(json.loads(body.decode("utf-8")))
+            sent = json.loads(body.decode("utf-8"))
+            if path != "/api/config":
+                if not isinstance(sent, dict):
+                    raise ValueError("not an object")
+                if path == "/api/challenge/entry":
+                    return self.send_json(*type_entry(str(sent.get("id")), sent.get("text")))
+                if sent.get("action") not in PHRASES:
+                    raise ValueError("unknown action")
+                return self.send_json(200, start_challenge(sent["action"], clean_id(sent.get("rule"))))
+            config = save_config(sent, self.headers.get("X-Focus-Challenge", ""))
+        except NeedsTyping as e:
+            return self.send_json(403, {"error": "challenge", "rule": e.rule_id})
         except (ValueError, UnicodeDecodeError):
             return self.send_json(400, {"error": "could not read those settings"})
         except OSError as e:

@@ -9,13 +9,13 @@
 //   limit  - allowed for so many minutes per sitting and/or per day
 //   off    - kept in the list but not applied
 // A rule can also carry a temporary pass: fully unblocked until a set time,
-// or allowed for a number of minutes of use until a set time.
+// or given some extra minutes of use; after those its normal rule applies again.
 // Focus mode closes every website that isn't on its allowed list.
 // Things are closed quietly unless notifications are turned on.
 
 ObjC.import('Foundation');
 
-const VERSION = 2;
+const VERSION = 3;
 
 const DIR = ObjC.unwrap($.NSHomeDirectory()) + '/Library/Application Support/focus!/';
 const CONFIG_FILE = DIR + 'config.json';
@@ -312,7 +312,9 @@ function verdict(rule, state, now) {
   const pass = rule.pass && rule.pass.until > now ? rule.pass : null;
   if (pass && pass.kind === 'open') return 'ignore';
   if (pass && pass.kind === 'budget') {
-    return (state.passUsed[pass.id] || 0) >= pass.budgetMs ? 'block' : 'budget';
+    if ((state.passUsed[pass.id] || 0) < pass.budgetMs) return 'budget';
+    // Extra minutes used up: back to the rule's own block or limits.
+    if (rule.mode === 'off') return 'block';
   }
   if (rule.mode === 'off') return 'ignore';
   if (rule.activeUntil && rule.activeUntil <= now) return 'ignore'; // a temporary rule that has ended
